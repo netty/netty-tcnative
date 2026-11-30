@@ -57,6 +57,7 @@ static JavaVM     *tcn_global_vm = NULL;
 static jclass    jString_class;
 static jmethodID jString_init;
 static jmethodID jString_getBytes;
+static jstring   jString_latin1; /* "ISO-8859-1" */
 static jclass    byteArrayClass;
 static char const* staticPackagePrefix = NULL;
 
@@ -74,7 +75,11 @@ jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
     bytes = (*env)->NewByteArray(env, l);
     if (bytes != NULL) {
         (*env)->SetByteArrayRegion(env, bytes, 0, l, (jbyte *)str);
-        result = (*env)->NewObject(env, jString_class, jString_init, bytes);
+        // Decode with an explicit charset: the bytes come from the peer (the SNI host_name, the
+        // negotiated ALPN / NPN protocol) and are not guaranteed to be ASCII. ISO-8859-1 maps every
+        // byte to exactly one char, so the result neither depends on the JVM default charset nor
+        // collapses different wire values onto the same String.
+        result = (*env)->NewObject(env, jString_class, jString_init, bytes, jString_latin1);
         NETTY_JNI_UTIL_DELETE_LOCAL(env, bytes);
         return result;
     } /* else fall through */
@@ -160,6 +165,7 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     int sslOnLoadCalled = 0;
     int contextOnLoadCalled = 0;
     int credentialOnLoadCalled = 0;
+    jstring latin1 = NULL;
 
     if (netty_jni_util_register_natives(env, packagePrefix, LIBRARY_CLASSNAME, method_table, method_table_size) != 0) {
         goto error;
@@ -220,9 +226,20 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     NETTY_JNI_UTIL_LOAD_CLASS(env, jString_class, "java/lang/String", error);
 
     NETTY_JNI_UTIL_GET_METHOD(env, jString_class, jString_init,
-                   "<init>", "([B)V", error);
+                   "<init>", "([BLjava/lang/String;)V", error);
     NETTY_JNI_UTIL_GET_METHOD(env, jString_class, jString_getBytes,
                    "getBytes", "()[B", error);
+
+    /* Charset used by tcn_new_stringn(...), cached so it is not looked up per call */
+    latin1 = (*env)->NewStringUTF(env, "ISO-8859-1");
+    if (latin1 == NULL) {
+        goto error;
+    }
+    jString_latin1 = (*env)->NewGlobalRef(env, latin1);
+    NETTY_JNI_UTIL_DELETE_LOCAL(env, latin1);
+    if (jString_latin1 == NULL) {
+        goto error;
+    }
 
     NETTY_JNI_UTIL_LOAD_CLASS(env, byteArrayClass, "[B", error);
     staticPackagePrefix = packagePrefix;
@@ -234,6 +251,7 @@ error:
         tcn_global_pool = NULL;
     }
 
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_latin1);
     NETTY_JNI_UTIL_UNLOAD_CLASS(env, byteArrayClass);
 
     netty_jni_util_unregister_natives(env, packagePrefix, LIBRARY_CLASSNAME);
@@ -270,6 +288,7 @@ static void netty_internal_tcnative_Library_JNI_OnUnload(JNIEnv* env) {
         tcn_global_pool = NULL;
     }
 
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_latin1);
     NETTY_JNI_UTIL_UNLOAD_CLASS(env, byteArrayClass);
     netty_internal_tcnative_Error_JNI_OnUnLoad(env, staticPackagePrefix);
     netty_internal_tcnative_Buffer_JNI_OnUnLoad(env, staticPackagePrefix);
