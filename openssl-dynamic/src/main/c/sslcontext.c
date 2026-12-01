@@ -602,12 +602,12 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCipherSuite)(TCN_STDARGS, jlong ctx,
 #else
 
     if (tlsv13 == JNI_TRUE) {
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-        // BoringSSL and AWS-LC do not support setting TLSv1.3 cipher suites explicit for now.
+#if defined(OPENSSL_IS_BORINGSSL)
+        // BoringSSL does not support setting TLSv1.3 cipher suites explicit for now.
         rv = JNI_TRUE;
 #else
         rv = SSL_CTX_set_ciphersuites(c->ctx, J2S(ciphers)) == 0 ? JNI_FALSE : JNI_TRUE;
-#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
+#endif // defined(OPENSSL_IS_BORINGSSL)
 
     } else {
         rv = SSL_CTX_set_cipher_list(c->ctx, J2S(ciphers)) == 0 ? JNI_FALSE : JNI_TRUE;
