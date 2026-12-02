@@ -57,7 +57,7 @@ static JavaVM     *tcn_global_vm = NULL;
 static jclass    jString_class;
 static jmethodID jString_init;
 static jmethodID jString_getBytes;
-static jstring   jString_latin1; /* "ISO-8859-1" */
+static jobject   jCharset_latin1; /* java.nio.charset.StandardCharsets.ISO_8859_1 */
 static jclass    byteArrayClass;
 static char const* staticPackagePrefix = NULL;
 
@@ -79,7 +79,7 @@ jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
         // negotiated ALPN / NPN protocol) and are not guaranteed to be ASCII. ISO-8859-1 maps every
         // byte to exactly one char, so the result neither depends on the JVM default charset nor
         // collapses different wire values onto the same String.
-        result = (*env)->NewObject(env, jString_class, jString_init, bytes, jString_latin1);
+        result = (*env)->NewObject(env, jString_class, jString_init, bytes, jCharset_latin1);
         NETTY_JNI_UTIL_DELETE_LOCAL(env, bytes);
         return result;
     } /* else fall through */
@@ -165,7 +165,9 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     int sslOnLoadCalled = 0;
     int contextOnLoadCalled = 0;
     int credentialOnLoadCalled = 0;
-    jstring latin1 = NULL;
+    jclass standardCharsetsClass = NULL;
+    jfieldID latin1Field = NULL;
+    jobject latin1 = NULL;
 
     if (netty_jni_util_register_natives(env, packagePrefix, LIBRARY_CLASSNAME, method_table, method_table_size) != 0) {
         goto error;
@@ -226,18 +228,29 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     NETTY_JNI_UTIL_LOAD_CLASS(env, jString_class, "java/lang/String", error);
 
     NETTY_JNI_UTIL_GET_METHOD(env, jString_class, jString_init,
-                   "<init>", "([BLjava/lang/String;)V", error);
+                   "<init>", "([BLjava/nio/charset/Charset;)V", error);
     NETTY_JNI_UTIL_GET_METHOD(env, jString_class, jString_getBytes,
                    "getBytes", "()[B", error);
 
-    /* Charset used by tcn_new_stringn(...), cached so it is not looked up per call */
-    latin1 = (*env)->NewStringUTF(env, "ISO-8859-1");
+    /* Charset used by tcn_new_stringn(...). Cache the Charset instance itself so the charset name does not
+     * need to be resolved on every call. */
+    standardCharsetsClass = (*env)->FindClass(env, "java/nio/charset/StandardCharsets");
+    if (standardCharsetsClass == NULL) {
+        goto error;
+    }
+    latin1Field = (*env)->GetStaticFieldID(env, standardCharsetsClass, "ISO_8859_1", "Ljava/nio/charset/Charset;");
+    if (latin1Field == NULL) {
+        NETTY_JNI_UTIL_DELETE_LOCAL(env, standardCharsetsClass);
+        goto error;
+    }
+    latin1 = (*env)->GetStaticObjectField(env, standardCharsetsClass, latin1Field);
+    NETTY_JNI_UTIL_DELETE_LOCAL(env, standardCharsetsClass);
     if (latin1 == NULL) {
         goto error;
     }
-    jString_latin1 = (*env)->NewGlobalRef(env, latin1);
+    jCharset_latin1 = (*env)->NewGlobalRef(env, latin1);
     NETTY_JNI_UTIL_DELETE_LOCAL(env, latin1);
-    if (jString_latin1 == NULL) {
+    if (jCharset_latin1 == NULL) {
         goto error;
     }
 
@@ -251,7 +264,10 @@ error:
         tcn_global_pool = NULL;
     }
 
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_latin1);
+    if (jCharset_latin1 != NULL) {
+        (*env)->DeleteGlobalRef(env, jCharset_latin1);
+        jCharset_latin1 = NULL;
+    }
     NETTY_JNI_UTIL_UNLOAD_CLASS(env, byteArrayClass);
 
     netty_jni_util_unregister_natives(env, packagePrefix, LIBRARY_CLASSNAME);
@@ -288,7 +304,10 @@ static void netty_internal_tcnative_Library_JNI_OnUnload(JNIEnv* env) {
         tcn_global_pool = NULL;
     }
 
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_latin1);
+    if (jCharset_latin1 != NULL) {
+        (*env)->DeleteGlobalRef(env, jCharset_latin1);
+        jCharset_latin1 = NULL;
+    }
     NETTY_JNI_UTIL_UNLOAD_CLASS(env, byteArrayClass);
     netty_internal_tcnative_Error_JNI_OnUnLoad(env, staticPackagePrefix);
     netty_internal_tcnative_Buffer_JNI_OnUnLoad(env, staticPackagePrefix);

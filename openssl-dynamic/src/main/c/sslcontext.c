@@ -2746,6 +2746,11 @@ static int ssl_servername_cb(SSL *ssl, int *ad, void *arg)
             return SSL_TLSEXT_ERR_ALERT_FATAL;
         }
         if ((servername_str = tcn_new_stringn(e, servername, strlen(servername))) == NULL) {
+            // The allocation may have failed with an exception pending. Clear it as we must not leave an
+            // exception pending when returning from a native callback.
+            if ((*e)->ExceptionCheck(e)) {
+                (*e)->ExceptionClear(e);
+            }
             return SSL_TLSEXT_ERR_ALERT_FATAL;
         }
         result = (*e)->CallBooleanMethod(e, c->sni_hostname_matcher, c->sni_hostname_matcher_method, P2J(ssl), servername_str);
