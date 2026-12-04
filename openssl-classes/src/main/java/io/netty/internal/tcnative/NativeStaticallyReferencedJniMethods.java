@@ -168,6 +168,9 @@ final class NativeStaticallyReferencedJniMethods {
     static native int sslSignRsaPssRsaeSha384();
     static native int sslSignRsaPssRsaeSha512();
     static native int sslSignEd25519();
+    static native int sslSignMlDsa44();
+    static native int sslSignMlDsa65();
+    static native int sslSignMlDsa87();
     static native int sslSignRsaPkcs1Md5Sha1();
 
     static native int sslRenegotiateNever();
