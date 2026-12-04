@@ -123,6 +123,31 @@ RUN echo '#include "/usr/include/assert.h"' >>  ~/.include/assert.h
 RUN echo '#define static_assert _Static_assert'  >>  ~/.include/assert.h
 RUN echo 'export C_INCLUDE_PATH="$HOME/.include/"' >>  ~/.bashrc
 
+# BoringSSL requires Linux 3.17+ headers at build time for getrandom (__NR_getrandom, GRND_NONBLOCK), but CentOS 6
+# ships 2.6.32 headers. Wrap <linux/random.h> to fill in the missing x86_64 definitions. This only affects the build;
+# at runtime BoringSSL still falls back to /dev/urandom on kernels without getrandom.
+RUN mkdir -p /opt/getrandom-shim/include/linux && printf '%s\n' \
+  '#include_next <linux/random.h>' \
+  '#include <sys/syscall.h>' \
+  '#if !defined(__x86_64__)' \
+  '#error "getrandom shim only supports x86_64"' \
+  '#endif' \
+  '#ifndef __NR_getrandom' \
+  '#define __NR_getrandom 318' \
+  '#endif' \
+  '#ifndef GRND_NONBLOCK' \
+  '#define GRND_NONBLOCK 0x0001' \
+  '#endif' \
+  '#ifndef GRND_RANDOM' \
+  '#define GRND_RANDOM 0x0002' \
+  '#endif' \
+  > /opt/getrandom-shim/include/linux/random.h
+ENV CPLUS_INCLUDE_PATH /opt/getrandom-shim/include
+
+# devtoolset-9's GCC hits an internal compiler error (in expand_debug_locations) on BoringSSL's AVX2 keccak_f_x4
+# when building with debug info. Disabling variable tracking assignments avoids it without changing generated code.
+ENV CXXFLAGS -fno-var-tracking-assignments
+
 # Cleanup
 RUN yum clean all && \
     rm -rf /var/cache/yum
