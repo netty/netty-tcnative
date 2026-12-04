@@ -31,6 +31,9 @@ public interface AsyncSSLPrivateKeyMethod {
     int SSL_SIGN_RSA_PSS_RSAE_SHA384 = NativeStaticallyReferencedJniMethods.sslSignRsaPssRsaeSha384();
     int SSL_SIGN_RSA_PSS_RSAE_SHA512 = NativeStaticallyReferencedJniMethods.sslSignRsaPssRsaeSha512();
     int SSL_SIGN_ED25519 = NativeStaticallyReferencedJniMethods.sslSignEd25519();
+    int SSL_SIGN_ML_DSA_44 = NativeStaticallyReferencedJniMethods.sslSignMlDsa44();
+    int SSL_SIGN_ML_DSA_65 = NativeStaticallyReferencedJniMethods.sslSignMlDsa65();
+    int SSL_SIGN_ML_DSA_87 = NativeStaticallyReferencedJniMethods.sslSignMlDsa87();
     int SSL_SIGN_RSA_PKCS1_MD5_SHA1 = NativeStaticallyReferencedJniMethods.sslSignRsaPkcs1Md5Sha1();
 
     /**

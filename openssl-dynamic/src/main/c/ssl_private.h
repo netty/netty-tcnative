@@ -255,6 +255,20 @@ extern void *SSL_temp_keys[SSL_TMP_KEY_MAX];
 
 #endif // !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_IS_AWSLC)
 
+// ML-DSA signature schemes, see https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/
+// Defined outside the block above because not all BoringSSL or AWS-LC versions define them.
+#ifndef SSL_SIGN_ML_DSA_44
+#define SSL_SIGN_ML_DSA_44 0x0904
+#endif // SSL_SIGN_ML_DSA_44
+
+#ifndef SSL_SIGN_ML_DSA_65
+#define SSL_SIGN_ML_DSA_65 0x0905
+#endif // SSL_SIGN_ML_DSA_65
+
+#ifndef SSL_SIGN_ML_DSA_87
+#define SSL_SIGN_ML_DSA_87 0x0906
+#endif // SSL_SIGN_ML_DSA_87
+
 // OCSP stapling should be present in OpenSSL as of version 1.0.0 but
 // we've only tested 1.0.2 and we need to support 1.0.1 because the
 // dynamically linked version of netty-tcnative is built with 1.0.1.
