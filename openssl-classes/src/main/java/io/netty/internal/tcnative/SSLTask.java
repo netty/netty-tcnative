@@ -16,7 +16,7 @@
 package io.netty.internal.tcnative;
 
 /**
- * A SSL related task that will be returned by {@link SSL#getTask(long)}.
+ * A task for SSL callbacks that can be returned by {@link SSL#getTask(long)}.
  */
 abstract class SSLTask implements Runnable {
     private static final Runnable NOOP = new Runnable() {

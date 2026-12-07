@@ -362,8 +362,6 @@ struct tcn_ssl_ctxt_t {
 
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     jobject                  ssl_private_key_method;
-    jmethodID                ssl_private_key_sign_method;
-    jmethodID                ssl_private_key_decrypt_method;
 
     jobject                  ssl_cert_compression_zlib_algorithm;
     jmethodID                ssl_cert_compression_zlib_compress_method;

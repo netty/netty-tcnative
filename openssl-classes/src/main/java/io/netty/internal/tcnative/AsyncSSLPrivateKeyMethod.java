@@ -17,6 +17,8 @@ package io.netty.internal.tcnative;
 
 /**
  * Allows to customize private key signing / decrypt (when using RSA).
+ * <br/>
+ * When tasks are disabled, the result callback must complete before the sign or decrypt method returns.
  */
 public interface AsyncSSLPrivateKeyMethod {
     int SSL_SIGN_RSA_PKCS1_SHA1 = NativeStaticallyReferencedJniMethods.sslSignRsaPkcsSha1();
