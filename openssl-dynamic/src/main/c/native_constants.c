@@ -175,16 +175,16 @@ TCN_IMPLEMENT_CALL(jint, NativeStaticallyReferencedJniMethods, x509CheckFlagAlwa
 }
 
 TCN_IMPLEMENT_CALL(jint, NativeStaticallyReferencedJniMethods, x509CheckFlagDisableWildCards)(TCN_STDARGS) {
-#ifdef X509_CHECK_FLAG_NO_WILD_CARDS
-    return X509_CHECK_FLAG_NO_WILD_CARDS;
+#ifdef X509_CHECK_FLAG_NO_WILDCARDS
+    return X509_CHECK_FLAG_NO_WILDCARDS;
 #else
     return 0;
 #endif
 }
 
 TCN_IMPLEMENT_CALL(jint, NativeStaticallyReferencedJniMethods, x509CheckFlagNoPartialWildCards)(TCN_STDARGS) {
-#ifdef X509_CHECK_FLAG_NO_PARTIAL_WILD_CARDS
-    return X509_CHECK_FLAG_NO_PARTIAL_WILD_CARDS;
+#ifdef X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+    return X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS;
 #else
     return 0;
 #endif
