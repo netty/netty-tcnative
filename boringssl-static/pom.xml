@@ -539,9 +539,9 @@
                           <equals arg1="${os.detected.name}" arg2="windows" />
                           <then>
                             <property name="cmakeAsmFlags" value="" />
-                            <property name="cmakeCFlags" value="" />
+                            <property name="cmakeCFlags" value="/DNDEBUG" />
                             <!-- Disable one warning to be able to build on windows -->
-                            <property name="cmakeCxxFlags" value="/wd4091" />
+                            <property name="cmakeCxxFlags" value="/wd4091 /DNDEBUG" />
                           </then>
                           <elseif>
                             <equals arg1="${os.detected.name}" arg2="linux" />
@@ -939,9 +939,9 @@
                           <equals arg1="${os.detected.name}" arg2="windows" />
                           <then>
                             <property name="cmakeAsmFlags" value="" />
-                            <property name="cmakeCFlags" value="" />
+                            <property name="cmakeCFlags" value="/DNDEBUG" />
                             <!-- Disable one warning to be able to build on windows -->
-                            <property name="cmakeCxxFlags" value="/wd4091" />
+                            <property name="cmakeCxxFlags" value="/wd4091 /DNDEBUG" />
                           </then>
                           <elseif>
                             <equals arg1="${os.detected.name}" arg2="linux" />
