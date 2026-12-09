@@ -1735,6 +1735,28 @@ TCN_IMPLEMENT_CALL(jboolean, SSL, setCurves0)(TCN_STDARGS, jlong ssl, jintArray 
     return ret == 1 ? JNI_TRUE : JNI_FALSE;
 }
 
+TCN_IMPLEMENT_CALL(jboolean, SSL, setVerifyAlgorithmPrefs0)(TCN_STDARGS, jlong ssl, jintArray prefs) {
+    SSL *ssl_ = J2P(ssl, SSL *);
+
+    TCN_CHECK_NULL(ssl_, ssl, JNI_FALSE);
+
+    if (prefs == NULL) {
+        return JNI_FALSE;
+    }
+#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
+    size_t len = 0;
+    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, &len);
+    if (algs == NULL) {
+        return JNI_FALSE;
+    }
+    int ret = SSL_set_verify_algorithm_prefs(ssl_, algs, len);
+    OPENSSL_free(algs);
+    return ret == 1 ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
 TCN_IMPLEMENT_CALL(jboolean, SSL, setCipherSuites)(TCN_STDARGS, jlong ssl,
                                                          jstring ciphers, jboolean tlsv13)
 {
@@ -2862,6 +2884,7 @@ static const JNINativeMethod method_table[] = {
   { TCN_METHOD_TABLE_ENTRY(setCipherSuites, (JLjava/lang/String;Z)Z, SSL) },
   { TCN_METHOD_TABLE_ENTRY(setCurvesList0, (JLjava/lang/String;)Z, SSL) },
   { TCN_METHOD_TABLE_ENTRY(setCurves0, (J[I)Z, SSL) },
+  { TCN_METHOD_TABLE_ENTRY(setVerifyAlgorithmPrefs0, (J[I)Z, SSL) },
   { TCN_METHOD_TABLE_ENTRY(getSessionId, (J)[B, SSL) },
   { TCN_METHOD_TABLE_ENTRY(getHandshakeCount, (J)I, SSL) },
   { TCN_METHOD_TABLE_ENTRY(clearError, ()V, SSL) },

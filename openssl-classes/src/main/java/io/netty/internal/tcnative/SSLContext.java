@@ -795,6 +795,43 @@ public final class SSLContext {
     private static native boolean setCurvesList0(long ctx, String curves);
 
     /**
+     * Sets the signature algorithms that are accepted for the signature of the peer's long-term key. They are
+     * offered to the peer in the {@code signature_algorithms} extension. The list replaces the default one, so it
+     * has to contain every algorithm that should stay accepted.
+     *
+     * See <a href="https://commondatastorage.googleapis.com/chromium-boringssl-docs/ssl.h.html#SSL_CTX_set_verify_algorithm_prefs">SSL_CTX_set_verify_algorithm_prefs</a>.
+     * @param ctx context to use
+     * @param prefs the {@code SignatureScheme} values in the order of preference, for example
+     *              {@link AsyncSSLPrivateKeyMethod#SSL_SIGN_ML_DSA_65}. Every value must be known to the native
+     *              library and listed only once.
+     * @return {@code true} if successful, {@code false} otherwise. Only BoringSSL and AWS-LC support the call, so
+     *         this is always {@code false} for every other native library. If the native library rejected the
+     *         values the reason is left in the error queue, which makes a later handshake of the thread fail if it is
+     *         not removed: use {@link SSL#getLastError()} or {@link SSL#getLastErrorNumber()} to read and remove the
+     *         first error, or {@link SSL#clearError()} to discard all of them.
+     * @throws NullPointerException if {@code prefs} is {@code null}.
+     * @throws IllegalArgumentException if {@code prefs} is empty, or contains a value that is not a 16 bit
+     *                                  unsigned integer.
+     */
+    public static boolean setVerifyAlgorithmPrefs(long ctx, int[] prefs) {
+        if (prefs == null) {
+            throw new NullPointerException("prefs");
+        }
+        if (prefs.length == 0) {
+            throw new IllegalArgumentException("prefs must not be empty");
+        }
+        for (int pref : prefs) {
+            // SignatureScheme is a 16 bit value, so don't let a larger one end up as a different algorithm.
+            if (pref < 0 || pref > 0xFFFF) {
+                throw new IllegalArgumentException("signature algorithm id out of range: " + pref);
+            }
+        }
+        return setVerifyAlgorithmPrefs0(ctx, prefs);
+    }
+
+    private static native boolean setVerifyAlgorithmPrefs0(long ctx, int[] prefs);
+
+    /**
      * Set the maximum number of bytes for the certificate chain during handshake.
      * See
      * <a href="https://www.openssl.org/docs/man1.1.1/man3/SSL_CTX_set_max_cert_list.html">SSL_CTX_set_max_cert_list</a>
