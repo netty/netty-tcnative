@@ -3070,6 +3070,28 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCurvesList0)(TCN_STDARGS, jlong ctx,
     return ret == 1 ? JNI_TRUE : JNI_FALSE;
 }
 
+TCN_IMPLEMENT_CALL(jboolean, SSLContext, setVerifyAlgorithmPrefs0)(TCN_STDARGS, jlong ctx, jintArray prefs) {
+    tcn_ssl_ctxt_t *c = J2P(ctx, tcn_ssl_ctxt_t *);
+
+    TCN_CHECK_NULL(c, ctx, JNI_FALSE);
+
+    if (prefs == NULL) {
+        return JNI_FALSE;
+    }
+#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
+    size_t len = 0;
+    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, &len);
+    if (algs == NULL) {
+        return JNI_FALSE;
+    }
+    int ret = SSL_CTX_set_verify_algorithm_prefs(c->ctx, algs, len);
+    OPENSSL_free(algs);
+    return ret == 1 ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
 TCN_IMPLEMENT_CALL(void, SSLContext, setMaxCertList)(TCN_STDARGS, jlong ctx, jint size) {
     tcn_ssl_ctxt_t *c = J2P(ctx, tcn_ssl_ctxt_t *);
 
@@ -3255,6 +3277,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { TCN_METHOD_TABLE_ENTRY(setUseTasks, (JZ)V, SSLContext) },
   { TCN_METHOD_TABLE_ENTRY(setNumTickets, (JI)Z, SSLContext) },
   { TCN_METHOD_TABLE_ENTRY(setCurvesList0, (JLjava/lang/String;)Z, SSLContext) },
+  { TCN_METHOD_TABLE_ENTRY(setVerifyAlgorithmPrefs0, (J[I)Z, SSLContext) },
   { TCN_METHOD_TABLE_ENTRY(setMaxCertList, (JI)V, SSLContext) },
   { TCN_METHOD_TABLE_ENTRY(addCredential, (JJ)V, SSLContext) }
   // addCertificateCompressionAlgorithm0 --> needs dynamic method table
