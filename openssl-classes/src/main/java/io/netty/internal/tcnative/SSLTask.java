@@ -27,9 +27,11 @@ abstract class SSLTask implements Runnable {
     };
     private final long ssl;
 
-    // These fields are accessed via JNI.
-    private int returnValue;
-    private boolean complete;
+    // These fields are accessed via JNI by the thread that resumes the suspended operation, while they are written
+    // by the thread that ran this task. They are volatile so the result is published before the completion flag that
+    // the native code polls.
+    private volatile int returnValue;
+    private volatile boolean complete;
     protected boolean didRun;
 
     protected SSLTask(long ssl) {
