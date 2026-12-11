@@ -18,8 +18,8 @@ package io.netty.internal.tcnative;
 abstract class SSLPrivateKeyMethodTask extends SSLTask implements AsyncTask {
     private final AsyncSSLPrivateKeyMethod method;
 
-    // Will be accessed via JNI.
-    private byte[] resultBytes;
+    // Will be accessed via JNI by the thread that resumes the suspended operation, see SSLTask.
+    private volatile byte[] resultBytes;
 
     SSLPrivateKeyMethodTask(long ssl, AsyncSSLPrivateKeyMethod method) {
         super(ssl);
