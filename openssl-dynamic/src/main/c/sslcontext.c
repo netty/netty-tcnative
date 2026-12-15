@@ -1101,6 +1101,7 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setNpnProtos0)(TCN_STDARGS, jlong ctx, jbyt
         old_next_proto_data = c->next_proto_data;
         c->next_proto_data = next_proto_data;
         c->next_proto_len = next_proto_len;
+        c->next_selector_failure_behavior = selectorFailureBehavior;
         OPENSSL_free(old_next_proto_data);
 
         // depending on if it's client mode or not we need to call different functions.
@@ -1140,6 +1141,7 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setAlpnProtos0)(TCN_STDARGS, jlong ctx, jby
             old_alpn_proto_data = c->alpn_proto_data;
             c->alpn_proto_data = alpn_proto_data;
             c->alpn_proto_len = alpn_proto_len;
+            c->alpn_selector_failure_behavior = selectorFailureBehavior;
             OPENSSL_free(old_alpn_proto_data);
 
 
