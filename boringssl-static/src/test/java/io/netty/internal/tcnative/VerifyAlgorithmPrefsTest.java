@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,6 +36,8 @@ public class VerifyAlgorithmPrefsTest extends AbstractNativeTest {
     private static final int RSA_PSS_RSAE_SHA256 = 0x0804;
     private static final int ML_DSA_44 = 0x0904;
     private static final int[] ML_DSA_PREFS = { ML_DSA_44, ECDSA_SECP256R1_SHA256, RSA_PSS_RSAE_SHA256 };
+    // Excludes ML-DSA, which BoringSSL accepts by default.
+    private static final int[] CLASSICAL_PREFS = { ECDSA_SECP256R1_SHA256, RSA_PSS_RSAE_SHA256 };
 
     private static final String NO_COMMON_SIGNATURE_ALGORITHMS = "NO_COMMON_SIGNATURE_ALGORITHMS";
 
@@ -288,13 +291,27 @@ public class VerifyAlgorithmPrefsTest extends AbstractNativeTest {
     }
 
     @Test
-    public void testMlDsaServerKeyIsRejectedByDefault() throws Exception {
+    public void testMlDsaServerKeyIsAcceptedByDefault() throws Exception {
         assumeTrue(isBoringSSL() && isMlDsaSupportedInTls());
         long serverCtx = newServerContext();
         long clientCtx = newClientContext();
         try {
-            assertTrue(handshake(clientCtx, serverCtx, null, ML_DSA_CERT, ML_DSA_KEY)
-                    .contains(NO_COMMON_SIGNATURE_ALGORITHMS));
+            assertEquals("TLSv1.3", handshake(clientCtx, serverCtx, null, ML_DSA_CERT, ML_DSA_KEY));
+        } finally {
+            SSLContext.free(clientCtx);
+            SSLContext.free(serverCtx);
+        }
+    }
+
+    @Test
+    public void testMlDsaServerKeyIsRejectedWithClassicalPrefs() throws Exception {
+        assumeTrue(isBoringSSL() && isMlDsaSupportedInTls());
+        long serverCtx = newServerContext();
+        long clientCtx = newClientContext();
+        try {
+            assertTrue(SSLContext.setVerifyAlgorithmPrefs(clientCtx, CLASSICAL_PREFS));
+            String handshake = handshake(clientCtx, serverCtx, null, ML_DSA_CERT, ML_DSA_KEY);
+            assertThat(handshake).contains(NO_COMMON_SIGNATURE_ALGORITHMS);
         } finally {
             SSLContext.free(clientCtx);
             SSLContext.free(serverCtx);
@@ -343,14 +360,30 @@ public class VerifyAlgorithmPrefsTest extends AbstractNativeTest {
     }
 
     @Test
-    public void testMlDsaClientCertificateIsRejectedByDefault() throws Exception {
+    public void testMlDsaClientCertificateIsAcceptedByDefault() throws Exception {
+        assumeTrue(isBoringSSL() && isMlDsaSupportedInTls());
+        long serverCtx = newMutualServerContext();
+        long clientCtx = newClientContext();
+        try {
+            // The server offers ML-DSA by default when it asks for the certificate.
+            assertEquals("TLSv1.3", handshake(
+                    clientCtx, serverCtx, null, null, RSA_CERT, RSA_KEY, ML_DSA_CERT, ML_DSA_KEY));
+        } finally {
+            SSLContext.free(clientCtx);
+            SSLContext.free(serverCtx);
+        }
+    }
+
+    @Test
+    public void testMlDsaClientCertificateIsRejectedWithClassicalServerPrefs() throws Exception {
         assumeTrue(isBoringSSL() && isMlDsaSupportedInTls());
         long serverCtx = newMutualServerContext();
         long clientCtx = newClientContext();
         try {
             // The server does not offer ML-DSA when it asks for the certificate, so the client can't use its one.
-            assertTrue(handshake(clientCtx, serverCtx, null, null, RSA_CERT, RSA_KEY, ML_DSA_CERT, ML_DSA_KEY)
-                    .contains(NO_COMMON_SIGNATURE_ALGORITHMS));
+            String handshake = handshake(
+                    clientCtx, serverCtx, null, CLASSICAL_PREFS, RSA_CERT, RSA_KEY, ML_DSA_CERT, ML_DSA_KEY);
+            assertThat(handshake).contains(NO_COMMON_SIGNATURE_ALGORITHMS);
         } finally {
             SSLContext.free(clientCtx);
             SSLContext.free(serverCtx);
