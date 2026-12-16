@@ -98,7 +98,7 @@
     <!--
       See https://boringssl.googlesource.com/boringssl/+/refs/heads/main for the latest commit
     -->
-    <boringsslCommitSha>1008a51a02ec2201d94231580b76781de5dd4eed</boringsslCommitSha>
+    <boringsslCommitSha>2f4ec20ed2b12697d08bca029597f9fbf7d9bb0f</boringsslCommitSha>
     <libresslVersion>3.4.3</libresslVersion>
     <!--
       See https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/SHA256 for the SHA256 signature
@@ -543,6 +543,11 @@
       <artifactId>junit-jupiter-engine</artifactId>
       <version>${junit.version}</version>
       <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <version>3.27.7</version>
     </dependency>
   </dependencies>
   <profiles>
