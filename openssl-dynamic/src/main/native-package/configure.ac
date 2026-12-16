@@ -54,6 +54,7 @@ AC_SUBST(CFLAGS)
 CXXFLAGS="$CXXFLAGS $JNI_EXTRA_CFLAGS"
 AC_SUBST(CXXFLAGS)
 LDFLAGS="$LDFLAGS $JNI_EXTRA_LDFLAGS -release @VERSION@"
+AS_CASE([$host_os], [linux*], [LDFLAGS="$LDFLAGS -Wl,-z,relro,-z,now"])
 AC_SUBST(LDFLAGS)
 
 ## -----------------------------------------------------
