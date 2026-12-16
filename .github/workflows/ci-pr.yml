@@ -168,8 +168,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64
-            os: macos-15-intel
           - setup: macos-aarch64
             os: macos-15
 

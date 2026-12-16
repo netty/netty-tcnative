@@ -280,8 +280,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64
-            os: macos-15-intel
           - setup: macos-aarch64
             os: macos-15
 
@@ -438,12 +436,6 @@ jobs:
           name: macos-aarch64-local-staging
           path: ~/macos-aarch64-local-staging
 
-      - name: Download macos-x86_64 staging directory
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: macos-x86_64-local-staging
-          path: ~/macos-x86_64-local-staging
-
       - name: Download centos7-aarch64 staging directory
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -464,7 +456,7 @@ jobs:
 
       - name: Copy previous build artifacts to local maven repository
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/local_staging_install_release.sh ~/.m2/repository ~/windows-x86_64-local-staging ~/macos-aarch64-local-staging ~/macos-x86_64-local-staging ~/centos7-aarch64-local-staging ~/debian7-x86_64-local-staging ~/centos6-x86_64-local-staging
+        run: bash ./.github/scripts/local_staging_install_release.sh ~/.m2/repository ~/windows-x86_64-local-staging ~/macos-aarch64-local-staging ~/centos7-aarch64-local-staging ~/debian7-x86_64-local-staging ~/centos6-x86_64-local-staging
 
       - name: Generate uber jar and deploy to local staging.
         working-directory: ./prepare-release-workspace/
@@ -474,7 +466,7 @@ jobs:
       # all together with one maven command.
       - name: Merge staging repositories
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-local-staging ~/macos-x86_64-local-staging ~/centos7-aarch64-local-staging ~/debian7-x86_64-local-staging ~/centos6-x86_64-local-staging ./boringssl-static/target/central-staging
+        run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-local-staging ~/centos7-aarch64-local-staging ~/debian7-x86_64-local-staging ~/centos6-x86_64-local-staging ./boringssl-static/target/central-staging
 
       - name: Create bundle
         working-directory: ./prepare-release-workspace/

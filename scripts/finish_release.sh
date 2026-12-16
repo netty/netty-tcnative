@@ -14,6 +14,11 @@ if [ "$OS" != "Darwin" ]; then
     exit 1
 fi
 
+if [ "$ARCH" != "arm" ]; then
+    echo "Needs to be executed on an Apple Silicon (aarch64) Mac, macOS x86_64 is no longer supported"
+    exit 1
+fi
+
 BRANCH=$(git branch --show-current)
 
 if git tag | grep -q "$2" ; then
@@ -21,19 +26,12 @@ if git tag | grep -q "$2" ; then
     exit 1
 fi
 
-CROSS_COMPILE_PROFILE="mac-m1-cross-compile"
-if [ "$ARCH" == "arm" ]; then
-    CROSS_COMPILE_PROFILE="mac-intel-cross-compile"
-fi
-
-
 git fetch
 git checkout "$2"
 
 export JAVA_HOME="$JAVA8_HOME"
 
 ./mvnw -Psonatype-oss-release -am -pl openssl-dynamic,boringssl-static clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
-./mvnw -Psonatype-oss-release,"$CROSS_COMPILE_PROFILE" -am -pl boringssl-static clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
 ./mvnw -Psonatype-oss-release,uber-staging -pl boringssl-static clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
 ./mvnw org.sonatype.plugins:nexus-staging-maven-plugin:rc-close org.sonatype.plugins:nexus-staging-maven-plugin:rc-release -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true -DstagingProgressTimeoutMinutes=10
 
