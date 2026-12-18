@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 public class ParseX509ChainTest extends AbstractNativeTest {
 
     // Self-signed certificate for CN=localhost, valid until 2126.
-    private static final String CERT = "-----BEGIN CERTIFICATE-----\n"
+    static final String CERT = "-----BEGIN CERTIFICATE-----\n"
             + "MIIDCzCCAfOgAwIBAgIUJWpRnT7xrBRXt5NcmJZTXVwC6YQwDQYJKoZIhvcNAQEL\n"
             + "BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTAyMTE5MTgxMloYDzIxMjYw\n"
             + "OTI3MTkxODEyWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB\n"
@@ -50,7 +50,7 @@ public class ParseX509ChainTest extends AbstractNativeTest {
             + "4plNfw7rB7n3hyYkXo3K\n"
             + "-----END CERTIFICATE-----\n";
 
-    private static final String KEY = "-----BEGIN PRIVATE KEY-----\n"
+    static final String KEY = "-----BEGIN PRIVATE KEY-----\n"
             + "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7KJ5dHrVOaK1C\n"
             + "b7Joo5O6pECdh7uRoeQmZ5TFMfMZbAxzrul3LFFlrRS88zYDkqaUdPWulR3bUmMh\n"
             + "nsjzbtbHNqXAE3uTGrG40SADLLWsmbziOXmg6FeEHngL8yGVmX+lTIfT6EGhtIQH\n"
@@ -164,7 +164,7 @@ public class ParseX509ChainTest extends AbstractNativeTest {
                 .replace("-----END CERTIFICATE-----", ""));
     }
 
-    private static long toBio(String pem) throws Exception {
+    static long toBio(String pem) throws Exception {
         byte[] bytes = pem.getBytes(StandardCharsets.US_ASCII);
         ByteBuffer buffer = ByteBuffer.allocateDirect(bytes.length);
         buffer.put(bytes);

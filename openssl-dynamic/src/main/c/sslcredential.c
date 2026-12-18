@@ -35,6 +35,8 @@ static void throw_openssl_error(JNIEnv* env, const char* msg) {
     unsigned long err = ERR_get_error();
     char err_buf[ERR_LEN] = {0};
     ERR_error_string_n(err, err_buf, sizeof(err_buf));
+    // The error is reported via the exception, don't leave it (or others) in the error queue.
+    ERR_clear_error();
     tcn_Throw(env, "%s: %s", msg, err_buf);
 }
 #endif
