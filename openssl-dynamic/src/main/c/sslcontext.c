@@ -2338,13 +2338,27 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setCertificateCallback)(TCN_STDARGS, jlong 
 // Support for SSL_PRIVATE_KEY_METHOD.
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
 
+// Copies the result of a private key operation into the output buffer of BoringSSL / AWS-LC.
+// The caller must have checked that len <= max_out.
+//
+// We use GetByteArrayRegion(...) as GetByteArrayElements(...) may hand out a temporary copy of the array that we
+// would then need to copy again. This copy would be released without being cleansed, which would leave the result
+// (for decrypt this is the premaster secret) in freed native memory.
+static int copy_private_key_result(JNIEnv *e, jbyteArray resultBytes, int len, uint8_t *out) {
+    (*e)->GetByteArrayRegion(e, resultBytes, 0, len, (jbyte*) out);
+    if ((*e)->ExceptionCheck(e) != JNI_FALSE) {
+        (*e)->ExceptionClear(e);
+        return 0;
+    }
+    return 1;
+}
+
 static enum ssl_private_key_result_t tcn_private_key_sign_java(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out, uint16_t signature_algorithm, const uint8_t *in, size_t in_len) {
     enum ssl_private_key_result_t ret = ssl_private_key_failure;
 
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
     jbyteArray resultBytes = NULL;
     jbyteArray inputArray = NULL;
-    jbyte* b = NULL;
     jclass sslPrivateKeyMethodSignTask_class = NULL;
     int arrayLen = 0;
     JNIEnv *e = NULL;
@@ -2382,13 +2396,10 @@ static enum ssl_private_key_result_t tcn_private_key_sign_java(SSL *ssl, uint8_t
             } else {
                 arrayLen = (*e)->GetArrayLength(e, resultBytes);
                 if (max_out >= arrayLen) {
-                    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
+                    if (!copy_private_key_result(e, resultBytes, arrayLen, out)) {
                         ret = ssl_private_key_failure;
                         goto complete;
                     }
-
-                    memcpy(out, b, arrayLen);
-                    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
                     *out_len = arrayLen;
 
                     ret = ssl_private_key_success;
@@ -2413,7 +2424,6 @@ static enum ssl_private_key_result_t tcn_private_key_decrypt_java(SSL *ssl, uint
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
     jbyteArray resultBytes = NULL;
     jbyteArray inArray = NULL;
-    jbyte* b = NULL;
     int arrayLen = 0;
     jclass sslPrivateKeyMethodDecryptTask_class = NULL;
     JNIEnv *e = NULL;
@@ -2452,13 +2462,10 @@ static enum ssl_private_key_result_t tcn_private_key_decrypt_java(SSL *ssl, uint
             } else {
                 arrayLen = (*e)->GetArrayLength(e, resultBytes);
                 if (max_out >= arrayLen) {
-                    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
+                    if (!copy_private_key_result(e, resultBytes, arrayLen, out)) {
                         ret = ssl_private_key_failure;
                         goto complete;
                     }
-
-                    memcpy(out, b, arrayLen);
-                    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
                     *out_len = arrayLen;
                     ret = ssl_private_key_success;
                 }
@@ -2479,7 +2486,6 @@ complete:
 
 static enum ssl_private_key_result_t tcn_private_key_complete_java(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out) {
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
-    jbyte* b = NULL;
     int arrayLen = 0;
     JNIEnv *e = NULL;
 
@@ -2522,12 +2528,10 @@ static enum ssl_private_key_result_t tcn_private_key_complete_java(SSL *ssl, uin
             NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
             return ssl_private_key_failure;
         }
-        if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
+        if (!copy_private_key_result(e, resultBytes, arrayLen, out)) {
             NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
             return ssl_private_key_failure;
         }
-        memcpy(out, b, arrayLen);
-        (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
         *out_len = arrayLen;
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
         return ssl_private_key_success;
