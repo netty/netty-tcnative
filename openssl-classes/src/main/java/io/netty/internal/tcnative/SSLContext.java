@@ -637,8 +637,10 @@ public final class SSLContext {
      *
      * @param ctx Server context to use.
      * @param sidCtx can be any kind of binary data, it is therefore possible to use e.g. the name
-     *               of the application and/or the hostname and/or service name
-     * @return {@code true} if success, {@code false} otherwise.
+     *               of the application and/or the hostname and/or service name. It may be empty and must not be
+     *               longer than 32 bytes ({@code SSL_MAX_SID_CTX_LENGTH}).
+     * @return {@code true} if success, {@code false} otherwise (for example if {@code sidCtx} is longer than
+     *         32 bytes).
      */
     public static native boolean setSessionIdContext(long ctx, byte[] sidCtx);
 
@@ -762,8 +764,10 @@ public final class SSLContext {
      *
      * See <a href="https://www.openssl.org/docs/man1.1.1/man3/SSL_CTX_set_num_tickets.html">SSL_CTX_set_num_tickets</a> for more details.
      * @param ctx context to use
-     * @param tickets the number of tickets
-     * @return {@code true} if successful, {@code false} otherwise.
+     * @param tickets the number of tickets, must be {@code >= 0}
+     * @return {@code true} if successful, {@code false} otherwise (for example if the underlying library does not
+     *         support it).
+     * @throws IllegalArgumentException if {@code tickets} is negative.
      */
     public static native boolean setNumTickets(long ctx, int tickets);
 
