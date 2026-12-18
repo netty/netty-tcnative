@@ -44,6 +44,7 @@
 static jweak    sslTask_class_weak;
 static jfieldID  sslTask_returnValue;
 static jfieldID  sslTask_complete;
+static jmethodID sslTask_run;
 
 static jweak    certificateCallbackTask_class_weak;
 static jmethodID certificateCallbackTask_init;
@@ -2338,15 +2339,76 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setCertificateCallback)(TCN_STDARGS, jlong 
 // Support for SSL_PRIVATE_KEY_METHOD.
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
 
+// Copies the result of a completed SSLPrivateKeyMethodTask to the output buffer of BoringSSL / AWS-LC.
+static enum ssl_private_key_result_t tcn_private_key_task_result(JNIEnv *e, jobject task, uint8_t *out, size_t *out_len, size_t max_out) {
+    jbyte* b = NULL;
+    int arrayLen = 0;
+
+    jint returnValue = (*e)->GetIntField(e, task, sslTask_returnValue);
+    jbyteArray resultBytes = (*e)->GetObjectField(e, task, sslPrivateKeyMethodTask_resultBytes);
+
+    if (returnValue != 1 || resultBytes == NULL) {
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+        return ssl_private_key_failure;
+    }
+
+    arrayLen = (*e)->GetArrayLength(e, resultBytes);
+    if (max_out < arrayLen) {
+        // We need to fail as otherwise we would end up writing into memory which does not
+        // belong to us.
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+        return ssl_private_key_failure;
+    }
+    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+        return ssl_private_key_failure;
+    }
+    memcpy(out, b, arrayLen);
+    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
+    *out_len = arrayLen;
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+    return ssl_private_key_success;
+}
+
+// Either stores the SSLPrivateKeyMethodTask on the SSL so it can be retrieved via SSL.getTask(ssl) and run later, or,
+// if tasks are not used, runs it on the calling thread.
+//
+// The AsyncSSLPrivateKeyMethod only offers methods that report their result to a ResultCallback, so we always need
+// to go through the task, which provides this callback and stores the result. When we do not use tasks the method
+// needs to call the callback before it returns, as we can not wait for it.
+static enum ssl_private_key_result_t tcn_private_key_task(JNIEnv *e, tcn_ssl_state_t* state, jobject task, uint8_t *out, size_t *out_len, size_t max_out) {
+    if (task == NULL) {
+        // NewObject(...) failed, most likely because we ran out of memory.
+        (*e)->ExceptionClear(e);
+        return ssl_private_key_failure;
+    }
+
+    if (state->ctx->use_tasks) {
+        if ((state->ssl_task = tcn_ssl_task_new(e, task)) == NULL) {
+            return ssl_private_key_failure;
+        }
+        return ssl_private_key_retry;
+    }
+
+    (*e)->CallVoidMethod(e, task, sslTask_run);
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        (*e)->ExceptionClear(e);
+        return ssl_private_key_failure;
+    }
+    if ((*e)->GetBooleanField(e, task, sslTask_complete) == JNI_FALSE) {
+        // The method did not call the ResultCallback before it returned.
+        return ssl_private_key_failure;
+    }
+    return tcn_private_key_task_result(e, task, out, out_len, max_out);
+}
+
 static enum ssl_private_key_result_t tcn_private_key_sign_java(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out, uint16_t signature_algorithm, const uint8_t *in, size_t in_len) {
     enum ssl_private_key_result_t ret = ssl_private_key_failure;
 
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
-    jbyteArray resultBytes = NULL;
     jbyteArray inputArray = NULL;
-    jbyte* b = NULL;
+    jobject task = NULL;
     jclass sslPrivateKeyMethodSignTask_class = NULL;
-    int arrayLen = 0;
     JNIEnv *e = NULL;
 
     if (state == NULL || state->ctx->ssl_private_key_method == NULL) {
@@ -2362,47 +2424,15 @@ static enum ssl_private_key_result_t tcn_private_key_sign_java(SSL *ssl, uint8_t
     }
     (*e)->SetByteArrayRegion(e, inputArray, 0, in_len, (jbyte*) in);
 
-    if (state->ctx->use_tasks) {
-        // Lets create the SSLPrivateKeyMethodSignTask and store it on the SSL object. We then later retrieve it via
-        // SSL.getTask(ssl) and run it.
-        NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(e, sslPrivateKeyMethodSignTask_class, sslPrivateKeyMethodSignTask_class_weak, complete);
-        jobject task = (*e)->NewObject(e, sslPrivateKeyMethodSignTask_class, sslPrivateKeyMethodSignTask_init, P2J(ssl),
-                signature_algorithm, inputArray, state->ctx->ssl_private_key_method);
-        if ((state->ssl_task = tcn_ssl_task_new(e, task)) == NULL) {
-            goto complete;
-        }
+    NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(e, sslPrivateKeyMethodSignTask_class, sslPrivateKeyMethodSignTask_class_weak, complete);
+    task = (*e)->NewObject(e, sslPrivateKeyMethodSignTask_class, sslPrivateKeyMethodSignTask_init, P2J(ssl),
+            signature_algorithm, inputArray, state->ctx->ssl_private_key_method);
+    ret = tcn_private_key_task(e, state, task, out, out_len, max_out);
 
-        ret = ssl_private_key_retry;
-    } else {
-        resultBytes = (*e)->CallObjectMethod(e, state->ctx->ssl_private_key_method, state->ctx->ssl_private_key_sign_method,
-                P2J(ssl), signature_algorithm, inputArray);
-        if ((*e)->ExceptionCheck(e) == JNI_FALSE) {
-            if (resultBytes == NULL) {
-                ret = ssl_private_key_failure;
-            } else {
-                arrayLen = (*e)->GetArrayLength(e, resultBytes);
-                if (max_out >= arrayLen) {
-                    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
-                        ret = ssl_private_key_failure;
-                        goto complete;
-                    }
-
-                    memcpy(out, b, arrayLen);
-                    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
-                    *out_len = arrayLen;
-
-                    ret = ssl_private_key_success;
-                }
-            }
-        } else {
-            (*e)->ExceptionClear(e);
-            ret = ssl_private_key_failure;
-        }
-    }
 complete:
     // Free up any allocated memory and return.
     NETTY_JNI_UTIL_DELETE_LOCAL(e, inputArray);
-    NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, task);
     NETTY_JNI_UTIL_DELETE_LOCAL(e, sslPrivateKeyMethodSignTask_class);
 
     return ret;
@@ -2411,10 +2441,8 @@ complete:
 static enum ssl_private_key_result_t tcn_private_key_decrypt_java(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out, const uint8_t *in, size_t in_len) {
     enum ssl_private_key_result_t ret = ssl_private_key_failure;
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
-    jbyteArray resultBytes = NULL;
     jbyteArray inArray = NULL;
-    jbyte* b = NULL;
-    int arrayLen = 0;
+    jobject task = NULL;
     jclass sslPrivateKeyMethodDecryptTask_class = NULL;
     JNIEnv *e = NULL;
 
@@ -2431,56 +2459,21 @@ static enum ssl_private_key_result_t tcn_private_key_decrypt_java(SSL *ssl, uint
     }
     (*e)->SetByteArrayRegion(e, inArray, 0, in_len, (jbyte*) in);
 
-    if (state->ctx->use_tasks) {
-        // Lets create the SSLPrivateKeyMethodDecryptTask and store it on the SSL object. We then later retrieve it via
-        // SSL.getTask(ssl) and run it.
-        NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(e, sslPrivateKeyMethodDecryptTask_class, sslPrivateKeyMethodDecryptTask_class_weak, complete);
-        jobject task = (*e)->NewObject(e, sslPrivateKeyMethodDecryptTask_class, sslPrivateKeyMethodDecryptTask_init,
-                P2J(ssl), inArray, state->ctx->ssl_private_key_method);
-
-        if ((state->ssl_task = tcn_ssl_task_new(e, task)) == NULL) {
-            goto complete;
-        }
-
-        ret = ssl_private_key_retry;
-    } else {
-        resultBytes = (*e)->CallObjectMethod(e, state->ctx->ssl_private_key_method, state->ctx->ssl_private_key_decrypt_method,
-            P2J(ssl), inArray);
-        if ((*e)->ExceptionCheck(e) == JNI_FALSE) {
-            if (resultBytes == NULL) {
-                ret = ssl_private_key_failure;
-            } else {
-                arrayLen = (*e)->GetArrayLength(e, resultBytes);
-                if (max_out >= arrayLen) {
-                    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
-                        ret = ssl_private_key_failure;
-                        goto complete;
-                    }
-
-                    memcpy(out, b, arrayLen);
-                    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
-                    *out_len = arrayLen;
-                    ret = ssl_private_key_success;
-                }
-            }
-        } else {
-            (*e)->ExceptionClear(e);
-            ret = ssl_private_key_failure;
-        }
-    }
+    NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(e, sslPrivateKeyMethodDecryptTask_class, sslPrivateKeyMethodDecryptTask_class_weak, complete);
+    task = (*e)->NewObject(e, sslPrivateKeyMethodDecryptTask_class, sslPrivateKeyMethodDecryptTask_init,
+            P2J(ssl), inArray, state->ctx->ssl_private_key_method);
+    ret = tcn_private_key_task(e, state, task, out, out_len, max_out);
 
 complete:
     // Delete the local reference as this is executed by a callback.
     NETTY_JNI_UTIL_DELETE_LOCAL(e, inArray);
-    NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, task);
     NETTY_JNI_UTIL_DELETE_LOCAL(e, sslPrivateKeyMethodDecryptTask_class);
     return ret;
 }
 
 static enum ssl_private_key_result_t tcn_private_key_complete_java(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out) {
     tcn_ssl_state_t* state = tcn_SSL_get_app_state(ssl);
-    jbyte* b = NULL;
-    int arrayLen = 0;
     JNIEnv *e = NULL;
 
     if (state == NULL || state->ctx == NULL) {
@@ -2503,34 +2496,12 @@ static enum ssl_private_key_result_t tcn_private_key_complete_java(SSL *ssl, uin
             return ssl_private_key_retry;
         }
 
-        // The task is complete, retrieve the return value that should be signaled back.
-        jint returnValue = (*e)->GetIntField(e, state->ssl_task->task, sslTask_returnValue);
-        jbyteArray resultBytes = (*e)->GetObjectField(e, state->ssl_task->task, sslPrivateKeyMethodTask_resultBytes);
+        // The task is complete, retrieve the result that should be signaled back.
+        enum ssl_private_key_result_t ret = tcn_private_key_task_result(e, state->ssl_task->task, out, out_len, max_out);
 
         tcn_ssl_task_free(e, state->ssl_task);
         state->ssl_task = NULL;
-
-        if (returnValue != 1 || resultBytes == NULL) {
-            NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
-            return ssl_private_key_failure;
-        }
-
-        arrayLen = (*e)->GetArrayLength(e, resultBytes);
-        if (max_out < arrayLen) {
-             // We need to fail as otherwise we would end up writing into memory which does not
-             // belong to us.
-            NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
-            return ssl_private_key_failure;
-        }
-        if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
-            NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
-            return ssl_private_key_failure;
-        }
-        memcpy(out, b, arrayLen);
-        (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
-        *out_len = arrayLen;
-        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
-        return ssl_private_key_success;
+        return ret;
     }
     return ssl_private_key_failure;
 }
@@ -3397,6 +3368,7 @@ jint netty_internal_tcnative_SSLContext_JNI_OnLoad(JNIEnv* env, const char* pack
     NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(env, sslTask_class, sslTask_class_weak, error);
     NETTY_JNI_UTIL_GET_FIELD(env, sslTask_class, sslTask_returnValue, "returnValue", "I", error);
     NETTY_JNI_UTIL_GET_FIELD(env, sslTask_class, sslTask_complete, "complete", "Z", error);
+    NETTY_JNI_UTIL_GET_METHOD(env, sslTask_class, sslTask_run, "run", "()V", error);
 
     netty_jni_util_free_dynamic_name(&name);
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/internal/tcnative/CertificateCallbackTask", name, error);
