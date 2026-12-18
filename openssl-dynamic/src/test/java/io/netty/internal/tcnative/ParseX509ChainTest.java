@@ -16,6 +16,7 @@
 package io.netty.internal.tcnative;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,7 @@ import java.util.Base64;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -89,6 +91,34 @@ public class ParseX509ChainTest extends AbstractNativeTest {
         assertNotNull(peerChain);
         assertEquals(1, peerChain.length);
         assertArrayEquals(decodeCertificate(CERT), peerChain[0]);
+    }
+
+    @Test
+    public void testSetKeyMaterialWithoutCertificate() throws Exception {
+        long ctx = SSLContext.make(SSL.SSL_PROTOCOL_ALL, SSL.SSL_MODE_SERVER);
+        long ssl = 0;
+        try {
+            ssl = SSL.newSSL(ctx, true);
+            final long server = ssl;
+            // The PEM data only contains the private key, so the parsed chain is empty. This must fail with the
+            // exception for the missing certificate and not with one of a later step, like the check of the
+            // private key.
+            Exception e = assertThrows(Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    setKeyMaterial(server, KEY);
+                }
+            });
+            assertEquals("Error setting certificate (no certificate in chain)", e.getMessage());
+
+            // The SSL must still be usable after the failure.
+            setKeyMaterial(ssl, CERT);
+        } finally {
+            if (ssl != 0) {
+                SSL.freeSSL(ssl);
+            }
+            SSLContext.free(ctx);
+        }
     }
 
     /**
