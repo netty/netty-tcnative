@@ -145,6 +145,27 @@ public class AlpnProtosTest extends AbstractNativeTest {
     }
 
     @Test
+    public void testAlpnSelectorFailureChooseMyLastProtocol() throws Exception {
+        long serverCtx = newServerContext();
+        long clientCtx = newClientContext();
+        try {
+            // The client offers nothing the server knows, so the selector failure behaviour of the server decides
+            // what is sent back: CHOOSE_MY_LAST_PROTOCOL picks the last protocol of the server.
+            SSLContext.setAlpnProtos(serverCtx, new String[] { "http/1.1", "h2" },
+                    SSL.SSL_SELECTOR_FAILURE_CHOOSE_MY_LAST_PROTOCOL);
+            SSLContext.setAlpnProtos(clientCtx, new String[] { "spdy/3.1" },
+                    SSL.SSL_SELECTOR_FAILURE_NO_ADVERTISE);
+
+            Handshake handshake = handshake(clientCtx, serverCtx);
+            assertEquals("h2", handshake.serverAlpn);
+            assertEquals("h2", handshake.clientAlpn);
+        } finally {
+            SSLContext.free(clientCtx);
+            SSLContext.free(serverCtx);
+        }
+    }
+
+    @Test
     public void testOversizedNpnProtocolIsSkipped() throws Exception {
         long ctx = newServerContext();
         try {
