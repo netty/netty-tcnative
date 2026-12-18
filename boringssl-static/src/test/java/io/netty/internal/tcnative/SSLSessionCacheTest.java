@@ -184,6 +184,10 @@ public class SSLSessionCacheTest extends AbstractNativeTest {
             assertEquals(SSL.isSessionReused(client), SSL.isSessionReused(server));
             return SSL.isSessionReused(client);
         } finally {
+            // OpenSSL removes the session from the cache and marks it as not resumable when an SSL is freed without
+            // having been shut down. Mark both sides as shut down so the session can be reused by the next handshake.
+            SSL.setShutdown(client, SSL.SSL_SENT_SHUTDOWN | SSL.SSL_RECEIVED_SHUTDOWN);
+            SSL.setShutdown(server, SSL.SSL_SENT_SHUTDOWN | SSL.SSL_RECEIVED_SHUTDOWN);
             SSL.freeSSL(client);
             SSL.freeSSL(server);
         }
