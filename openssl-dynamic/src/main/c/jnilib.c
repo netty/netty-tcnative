@@ -69,6 +69,18 @@ jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
     if (!str) {
         return NULL;
     }
+
+    // Host names and protocol names are short, so widen them into a buffer on the stack and create the String
+    // directly. This saves allocating a temporary byte[] and calling the String constructor.
+    // ISO-8859-1 maps every byte to the char with the same value, so this is the same as the decoding below.
+    jchar chars[256];
+    if (l <= sizeof(chars) / sizeof(chars[0])) {
+        for (size_t i = 0; i < l; i++) {
+            chars[i] = (unsigned char) str[i];
+        }
+        return (*env)->NewString(env, chars, (jsize) l);
+    }
+
     if ((*env)->EnsureLocalCapacity(env, 2) < 0) {
         return NULL; /* out of memory error */
     }
