@@ -40,9 +40,6 @@
 #endif
 
 #include "tcn.h"
-#include "apr_version.h"
-#include "apr_atomic.h"
-#include "apr_strings.h"
 #include "bb.h"
 #include "native_constants.h"
 #include "ssl.h"
@@ -51,7 +48,8 @@
 #include "sslcredential.h"
 #include "error.h"
 
-apr_pool_t *tcn_global_pool = NULL;
+/* Set by Library.initialize0(), SSL.initialize(...) must not be called before. */
+int tcn_library_initialized = 0;
 static JavaVM     *tcn_global_vm = NULL;
 
 static jclass    jString_class;
@@ -96,37 +94,26 @@ jstring tcn_new_string(JNIEnv *env, const char *str)
 
 TCN_IMPLEMENT_CALL(jboolean, Library, initialize0)(TCN_STDARGS)
 {
-
-    if (!tcn_global_pool) {
-        apr_initialize();
-        if (apr_pool_create(&tcn_global_pool, NULL) != APR_SUCCESS) {
-            return JNI_FALSE;
-        }
-        apr_atomic_init(tcn_global_pool);
-    }
+    tcn_library_initialized = 1;
     return JNI_TRUE;
 }
 
+// APR is not used anymore. These are only kept so that the native library can still be used with an
+// older Library class, which calls them. Remove once a mismatch between the classes and the native
+// library is not a concern anymore.
 TCN_IMPLEMENT_CALL(jint, Library, aprMajorVersion)(TCN_STDARGS)
 {
-    apr_version_t apv;
-
-    apr_version(&apv);
-    return apv.major;
+    return 1;
 }
 
 TCN_IMPLEMENT_CALL(jstring, Library, aprVersionString)(TCN_STDARGS)
 {
-    return AJP_TO_JSTRING(apr_version_string());
+    return AJP_TO_JSTRING("none");
 }
 
 TCN_IMPLEMENT_CALL(jboolean, Library, aprHasThreads)(TCN_STDARGS)
 {
-#if APR_HAS_THREADS
     return JNI_TRUE;
-#else
-    return JNI_FALSE;
-#endif
 }
 
 jclass tcn_get_string_class()
@@ -209,21 +196,6 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     }
     credentialOnLoadCalled = 1;
 
-    apr_version_t apv;
-    int apvn;
-
-    /* Before doing anything else check if we have a valid
-     * APR version.
-     */
-    apr_version(&apv);
-    apvn = apv.major * 1000 + apv.minor * 100 + apv.patch;
-    if (apvn < 1201) {
-        tcn_Throw(env, "Unsupported APR version (%s)",
-                  apr_version_string());
-        goto error;
-    }
-
-
     /* Initialize global java.lang.String class */
     NETTY_JNI_UTIL_LOAD_CLASS(env, jString_class, "java/lang/String", error);
 
@@ -258,10 +230,9 @@ static jint netty_internal_tcnative_Library_JNI_OnLoad(JNIEnv* env, char const* 
     staticPackagePrefix = packagePrefix;
     return NETTY_JNI_UTIL_JNI_VERSION;
 error:
-    if (tcn_global_pool != NULL) {
+    if (tcn_library_initialized) {
         NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_class);
-        apr_terminate();
-        tcn_global_pool = NULL;
+        tcn_library_initialized = 0;
     }
 
     if (jCharset_latin1 != NULL) {
@@ -298,10 +269,9 @@ error:
 }
 
 static void netty_internal_tcnative_Library_JNI_OnUnload(JNIEnv* env) {
-    if (tcn_global_pool != NULL) {
+    if (tcn_library_initialized) {
         NETTY_JNI_UTIL_UNLOAD_CLASS(env, jString_class);
-        apr_terminate();
-        tcn_global_pool = NULL;
+        tcn_library_initialized = 0;
     }
 
     if (jCharset_latin1 != NULL) {

@@ -78,12 +78,12 @@ case "$PROFILE" in
     # would silently disable check 1 altogether.
     EXTRA='^$' ;;
   dynamic)
-    # openssl-dynamic deliberately links against the system OpenSSL and APR. Those are not
-    # musl-reserved, so this artifact needs `apk add openssl apr` on Alpine -- that is by design
+    # openssl-dynamic deliberately links against the system OpenSSL. That is not
+    # musl-reserved, so this artifact needs `apk add openssl` on Alpine -- that is by design
     # and is not what this check is about. ld-linux is still never acceptable.
     # NOTE: this branch currently has no caller anywhere in the tree (openssl-dynamic is not
     # gated), so its libgcc_s.so.1 allowance is untested and deliberately left as-is.
-    EXTRA='^(libgcc_s\.so\.1|libssl\.so|libcrypto\.so|libapr-1\.so)' ;;
+    EXTRA='^(libgcc_s\.so\.1|libssl\.so|libcrypto\.so)' ;;
   *)
     echo "$0: unknown profile '$PROFILE' (expected static or dynamic)" >&2
     exit 2 ;;
@@ -134,7 +134,7 @@ if [ "$PROFILE" = static ]; then
   if printf '%s\n' "$NEEDED" | grep -Eq '^lib(ssl|crypto)\.so'; then
     rc=1
     echo "   FAIL: libssl.so/libcrypto.so in DT_NEEDED -- this is NOT a static BoringSSL build."
-    echo "         The APR and BoringSSL steps skip themselves when their target directory"
+    echo "         The BoringSSL steps skip themselves when their target directory"
     echo "         already exists, so a tree left over from another architecture or a failed"
     echo "         run yields a green build linked against the host's shared OpenSSL."
     echo "         Remove the module target directories and build again."
@@ -143,8 +143,8 @@ fi
 
 # ---------------------------------------------------------------- 3. undefined GLOBAL symbols
 # `nm -D` prints "U" for undefined GLOBAL and "w"/"v" for undefined WEAK, which is exactly the
-# distinction that matters: an undefined WEAK resolves to 0 and is harmless (APR imports
-# __pthread_key_create that way). This is also why nm is used rather than
+# distinction that matters: an undefined WEAK resolves to 0 and is harmless (glibc-built code can
+# import __pthread_key_create that way). This is also why nm is used rather than
 # `readelf --dyn-syms`: that spelling postdates the binutils in the CentOS 6 release image, and
 # readelf silently truncates long names unless -W is passed.
 #

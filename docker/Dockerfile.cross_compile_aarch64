@@ -4,16 +4,12 @@ ARG gcc_version=10.2-2020.11
 ARG gcc_sha256=fe7f72330216612de44891ebe5e228eed7c0c051ac090c395b2b33115c6f5408
 ARG openssl_version=3.6.1
 ARG openssl_sha256
-ARG apr_version=1.7.6
-ARG apr_sha256=6a10e7f7430510600af25fabf466e1df61aaae910bf1dc5d10c44a4433ccc81d
 ENV SOURCE_DIR /root/source
 ENV GCC_VERSION $gcc_version
 ENV GCC_SHA256 $gcc_sha256
 ENV OPENSSL_VERSION $openssl_version
 ENV OPENSSL_SHA256 $openssl_sha256
 ENV MAVEN_VERSION 3.9.1
-ENV APR_VERSION $apr_version
-ENV APR_SHA256 $apr_sha256
 ENV CMAKE_VERSION_BASE 3.26
 ENV CMAKE_VERSION $CMAKE_VERSION_BASE.4
 ENV CMAKE_SHA256 ba1e0dcc710e2f92be6263f9617510b3660fa9dc409ad2fb8190299563f952a0
@@ -42,23 +38,6 @@ RUN set -x && \
   rm -f gcc-arm-$GCC_VERSION-x86_64-aarch64-none-linux-gnu.tar.xz && \
   mv gcc-arm-$GCC_VERSION-x86_64-aarch64-none-linux-gnu /
 ENV PATH="/gcc-arm-$GCC_VERSION-x86_64-aarch64-none-linux-gnu/bin:${PATH}"
-
-# Cross compile Apache Apr for aarch64 - share
-RUN set -x && \
-  wget --no-check-certificate https://downloads.apache.org//apr/apr-$APR_VERSION.tar.gz && \
-  echo "$APR_SHA256  apr-$APR_VERSION.tar.gz" | sha256sum -c - && \
-  tar xvf apr-$APR_VERSION.tar.gz && \
-  pushd apr-$APR_VERSION && \
-  # ac_cv_search_crypt=no: prevents APR from linking against libcrypt.so.1 (CentOS 7),
-  # which is absent on AL2023+/RHEL9+ (replaced by libcrypt.so.2). Mirrors apr_crypt.patch
-  # applied by the Maven build for x86_64.
-  CC=aarch64-none-linux-gnu-gcc CFLAGS='-O3 -fno-omit-frame-pointer -fPIC' ./configure --prefix=/opt/apr-$APR_VERSION-share --host=aarch64-none-linux-gnu ac_cv_have_decl_sys_siglist=no ac_cv_file__dev_zero=yes ac_cv_func_setpgrp_void=yes apr_cv_tcp_nodelay_with_cork=yes ac_cv_sizeof_struct_iovec=8 ac_cv_search_crypt=no && \
-  make || true && \
-  pushd tools && \
-  gcc -Wall -O2 -DCROSS_COMPILE gen_test_char.c -s -o gen_test_char && \
-  popd && \
-  make && make install && \
-  popd
 
 # Cross compile OpenSSL for aarch64 - share
 RUN set -x && \

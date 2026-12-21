@@ -31,9 +31,6 @@
 
 #include "tcn.h"
 
-#include "apr_thread_rwlock.h"
-#include "apr_atomic.h"
-
 #include "ssl_private.h"
 #include <stdint.h>
 #include "sslcontext.h"
@@ -63,11 +60,9 @@ static jmethodID sslPrivateKeyMethodDecryptTask_init;
 
 static const char* staticPackagePrefix = NULL;
 
-extern apr_pool_t *tcn_global_pool;
-
-static apr_status_t ssl_context_cleanup(void *data)
+// Releases everything referenced by the tcn_ssl_ctxt_t, but not the tcn_ssl_ctxt_t itself.
+static void ssl_context_cleanup(tcn_ssl_ctxt_t *c)
 {
-    tcn_ssl_ctxt_t *c = (tcn_ssl_ctxt_t *)data;
     JNIEnv *e = NULL;
 
     if (c != NULL) {
@@ -167,9 +162,7 @@ static apr_status_t ssl_context_cleanup(void *data)
         }
         c->alpn_proto_len = 0;
 
-        if (c->mutex != NULL) {
-            apr_thread_rwlock_destroy(c->mutex);
-        }
+        tcn_rwlock_destroy(&c->mutex);
 
         if (c->ticket_keys != NULL) {
             // Wipe the keys before freeing them, OPENSSL_free(...) does not do this for us.
@@ -185,7 +178,6 @@ static apr_status_t ssl_context_cleanup(void *data)
             c->password = NULL;
         }
     }
-    return APR_SUCCESS;
 }
 
 static void ssl_info_callback(const SSL *ssl, int where, int ret) {
@@ -212,9 +204,9 @@ static void ssl_info_callback(const SSL *ssl, int where, int ret) {
 /* Initialize server context */
 TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mode)
 {
-    apr_pool_t *p = NULL;
     tcn_ssl_ctxt_t *c = NULL;
     SSL_CTX *ctx = NULL;
+    int rv = 0;
 
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     // When using BoringSSL or AWS-LC we want to use CRYPTO_BUFFER to reduce memory usage and minimize overhead as
@@ -384,19 +376,14 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mod
         goto cleanup;
     }
 
-    TCN_THROW_IF_ERR(apr_pool_create(&p, tcn_global_pool), p);
-
-    if ((c = apr_pcalloc(p, sizeof(tcn_ssl_ctxt_t))) == NULL) {
-        char err[ERR_LEN] = {0};
-        apr_strerror(apr_get_os_error(), err, ERR_LEN);
-        tcn_Throw(e, "Unable to allocate memory for tcn_ssl_ctxt_t via apr_pcalloc(...) (%s)", err);
+    if ((c = calloc(1, sizeof(tcn_ssl_ctxt_t))) == NULL) {
+        tcn_throwOutOfMemoryError(e, "Unable to allocate memory for tcn_ssl_ctxt_t");
         goto cleanup;
     }
 
     c->protocol = protocol;
     c->mode     = mode;
     c->ctx      = ctx;
-    c->pool     = p;
 
     if (!(protocol & SSL_PROTOCOL_SSLV2)) {
         SSL_CTX_set_options(c->ctx, SSL_OP_NO_SSLv2);
@@ -489,25 +476,17 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mod
         SSL_CTX_set_allow_unknown_alpn_protos(ctx, 1);
     }
 #endif
-    if (apr_thread_rwlock_create(&c->mutex, p) != APR_SUCCESS) {
-        char err[ERR_LEN] = {0};
-        apr_strerror(apr_get_os_error(), err, ERR_LEN);
-        tcn_Throw(e, "Unable to create lock via to apr_thread_rwlock_create(...) (%s)", err);
+    if ((rv = tcn_rwlock_init(&c->mutex)) != 0) {
+        tcn_Throw(e, "Unable to create session ticket lock (error %d)", rv);
         goto cleanup;
     }
-    /*
-     * Let us cleanup the ssl context when the pool is destroyed
-     */
-    apr_pool_cleanup_register(p, (const void *)c,
-                              ssl_context_cleanup,
-                              apr_pool_cleanup_null);
 
     tcn_SSL_CTX_set_app_state(c->ctx, c);
     return P2J(c);
 cleanup:
-    if (p != NULL) {
-        apr_pool_destroy(p);
-    }
+    // ssl_context_cleanup(...) must not be called here as the lock was not initialized. Nothing besides the
+    // SSL_CTX was allocated yet.
+    free(c); // this function is safe to call with NULL.
     SSL_CTX_free(ctx); // this function is safe to call with NULL.
     return 0;
 }
@@ -518,10 +497,9 @@ TCN_IMPLEMENT_CALL(jint, SSLContext, free)(TCN_STDARGS, jlong ctx)
 
     TCN_CHECK_NULL(c, ctx, 0);
 
-    /* Run and destroy the cleanup callback */
-    int result = apr_pool_cleanup_run(c->pool, c, ssl_context_cleanup);
-    apr_pool_destroy(c->pool);
-    return result;
+    ssl_context_cleanup(c);
+    free(c);
+    return 0;
 }
 
 TCN_IMPLEMENT_CALL(void, SSLContext, setContextId)(TCN_STDARGS, jlong ctx,
@@ -1376,7 +1354,7 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, sessionTicketKeyNew)(TCN_STDARGS, jlong ct
 
     TCN_CHECK_NULL(c, ctx, 0);
 
-    jlong rv = apr_atomic_read32(&c->ticket_keys_new);
+    jlong rv = tcn_atomic_read32(&c->ticket_keys_new);
     return rv;
 }
 
@@ -1386,7 +1364,7 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, sessionTicketKeyResume)(TCN_STDARGS, jlong
 
     TCN_CHECK_NULL(c, ctx, 0);
 
-    jlong rv = apr_atomic_read32(&c->ticket_keys_resume);
+    jlong rv = tcn_atomic_read32(&c->ticket_keys_resume);
     return rv;
 }
 
@@ -1396,7 +1374,7 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, sessionTicketKeyRenew)(TCN_STDARGS, jlong 
 
     TCN_CHECK_NULL(c, ctx, 0);
 
-    jlong rv = apr_atomic_read32(&c->ticket_keys_renew);
+    jlong rv = tcn_atomic_read32(&c->ticket_keys_renew);
     return rv;
 }
 
@@ -1406,18 +1384,18 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, sessionTicketKeyFail)(TCN_STDARGS, jlong c
 
     TCN_CHECK_NULL(c, ctx, 0);
 
-    jlong rv = apr_atomic_read32(&c->ticket_keys_fail);
+    jlong rv = tcn_atomic_read32(&c->ticket_keys_fail);
     return rv;
 }
 
 static int current_session_key(tcn_ssl_ctxt_t *c, tcn_ssl_ticket_key_t *key) {
     int result = JNI_FALSE;
-    apr_thread_rwlock_rdlock(c->mutex);
+    tcn_rwlock_rdlock(&c->mutex);
     if (c->ticket_keys_len > 0) {
         *key = c->ticket_keys[0];
         result = JNI_TRUE;
     }
-    apr_thread_rwlock_unlock(c->mutex);
+    tcn_rwlock_rdunlock(&c->mutex);
     return result;
 }
 
@@ -1425,7 +1403,7 @@ static int find_session_key(tcn_ssl_ctxt_t *c, unsigned char key_name[16], tcn_s
     int result = JNI_FALSE;
     int i;
 
-    apr_thread_rwlock_rdlock(c->mutex);
+    tcn_rwlock_rdlock(&c->mutex);
     for (i = 0; i < c->ticket_keys_len; ++i) {
         // Check if we have a match for tickets.
         if (memcmp(c->ticket_keys[i].key_name, key_name, 16) == 0) {
@@ -1435,7 +1413,7 @@ static int find_session_key(tcn_ssl_ctxt_t *c, unsigned char key_name[16], tcn_s
             break;
         }
     }
-    apr_thread_rwlock_unlock(c->mutex);
+    tcn_rwlock_rdunlock(&c->mutex);
     return result;
 }
 
@@ -1481,7 +1459,7 @@ static int ssl_tlsext_ticket_key_cb(SSL *s,
              fill_mac_params(local_mac_params, key.hmac_key, SSL_SESSION_TICKET_HMAC_KEY_LEN);
              EVP_MAC_CTX_set_params(mac_ctx, local_mac_params);
 #endif
-             apr_atomic_inc32(&c->ticket_keys_new);
+             tcn_atomic_inc32(&c->ticket_keys_new);
              return 1;
          }
          // No ticket configured
@@ -1499,15 +1477,15 @@ static int ssl_tlsext_ticket_key_cb(SSL *s,
              if (!is_current_key) {
                  // The ticket matched a key in the list, and we want to upgrade it to the current
                  // key.
-                 apr_atomic_inc32(&c->ticket_keys_renew);
+                 tcn_atomic_inc32(&c->ticket_keys_renew);
                  return 2;
              }
              // The ticket matched the current key.
-             apr_atomic_inc32(&c->ticket_keys_resume);
+             tcn_atomic_inc32(&c->ticket_keys_resume);
              return 1;
          }
          // No matching ticket.
-         apr_atomic_inc32(&c->ticket_keys_fail);
+         tcn_atomic_inc32(&c->ticket_keys_fail);
          return 0;
      }
 }
@@ -1546,12 +1524,12 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setSessionTicketKeys0)(TCN_STDARGS, jlong c
         return;
     }
 
-    apr_thread_rwlock_wrlock(c->mutex);
+    tcn_rwlock_wrlock(&c->mutex);
     old_ticket_keys = c->ticket_keys;
     old_ticket_keys_len = c->ticket_keys_len;
     c->ticket_keys_len = cnt;
     c->ticket_keys = ticket_keys;
-    apr_thread_rwlock_unlock(c->mutex);
+    tcn_rwlock_wrunlock(&c->mutex);
 
     if (old_ticket_keys != NULL) {
         // Wipe the replaced keys before freeing them, OPENSSL_free(...) does not do this for us.

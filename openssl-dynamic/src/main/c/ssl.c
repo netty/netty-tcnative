@@ -37,18 +37,13 @@
 #endif // OPENSSL_NO_ENGINE
 
 #include "tcn.h"
-#include "apr_file_io.h"
-#include "apr_thread_mutex.h"
-#include "apr_atomic.h"
-#include "apr_strings.h"
-#include "apr_portable.h"
 #include "ssl_private.h"
 #include "ssl.h"
 
 #define SSL_CLASSNAME  "io/netty/internal/tcnative/SSL"
 
 static int ssl_initialized = 0;
-extern apr_pool_t *tcn_global_pool;
+extern int tcn_library_initialized;
 
 void *SSL_temp_keys[SSL_TMP_KEY_MAX];
 
@@ -65,16 +60,9 @@ static UI_METHOD *ui_method = NULL;
 #endif
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
-
-/* Global reference to the pool used by the dynamic mutexes */
-static apr_pool_t *dynlockpool = NULL;
-
 /* Dynamic lock structure */
 struct CRYPTO_dynlock_value {
-    apr_pool_t *pool;
-    const char* file;
-    int line;
-    apr_thread_mutex_t *mutex;
+    tcn_mutex_t mutex;
 };
 #endif // OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
 
@@ -500,10 +488,10 @@ TCN_IMPLEMENT_CALL(jstring, SSL, versionString)(TCN_STDARGS)
 /*
  *  the various processing hooks
  */
-static apr_status_t ssl_init_cleanup(void *data)
+static void ssl_init_cleanup(void)
 {
     if (!ssl_initialized) {
-        return APR_SUCCESS;
+        return;
     }
 
     ssl_initialized = 0;
@@ -565,7 +553,6 @@ static apr_status_t ssl_init_cleanup(void *data)
      *       (when enabled) at this late stage in the game:
      * CRYPTO_mem_leaks_fp(stderr);
      */
-    return APR_SUCCESS;
 }
 
 #ifndef OPENSSL_NO_ENGINE
@@ -590,17 +577,17 @@ static ENGINE *ssl_try_load_engine(const char *engine)
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
 
-static apr_thread_mutex_t **ssl_lock_cs = NULL;
-static int                  ssl_lock_num_locks;
+static tcn_mutex_t *ssl_lock_cs = NULL;
+static int          ssl_lock_num_locks;
 
 static void ssl_thread_lock(int mode, int type,
                             const char *file, int line)
 {
     if (type < ssl_lock_num_locks) {
         if (mode & CRYPTO_LOCK) {
-            apr_thread_mutex_lock(ssl_lock_cs[type]);
+            tcn_mutex_lock(&ssl_lock_cs[type]);
         } else {
-            apr_thread_mutex_unlock(ssl_lock_cs[type]);
+            tcn_mutex_unlock(&ssl_lock_cs[type]);
         }
     }
 }
@@ -621,7 +608,7 @@ static unsigned long ssl_thread_id(void)
 #elif defined(_WIN32)
     return (unsigned long)GetCurrentThreadId();
 #else
-    return (unsigned long)(apr_os_thread_current());
+    return (unsigned long)(pthread_self());
 #endif
 }
 
@@ -630,19 +617,26 @@ static void ssl_set_thread_id(CRYPTO_THREADID *id)
     CRYPTO_THREADID_set_numeric(id, ssl_thread_id());
 }
 
-static apr_status_t ssl_thread_cleanup(void *data)
+static void ssl_thread_cleanup(void)
 {
+    int i;
+
+    if (ssl_lock_cs == NULL) {
+        return;
+    }
+
     CRYPTO_set_locking_callback(NULL);
     CRYPTO_THREADID_set_callback(NULL);
     CRYPTO_set_dynlock_create_callback(NULL);
     CRYPTO_set_dynlock_lock_callback(NULL);
     CRYPTO_set_dynlock_destroy_callback(NULL);
 
-    dynlockpool = NULL;
-
-    /* Let the registered mutex cleanups do their own thing
-     */
-    return APR_SUCCESS;
+    for (i = 0; i < ssl_lock_num_locks; i++) {
+        tcn_mutex_destroy(&ssl_lock_cs[i]);
+    }
+    free(ssl_lock_cs);
+    ssl_lock_cs = NULL;
+    ssl_lock_num_locks = 0;
 }
 
 /*
@@ -651,38 +645,14 @@ static apr_status_t ssl_thread_cleanup(void *data)
 static struct CRYPTO_dynlock_value *ssl_dyn_create_function(const char *file,
                                                      int line)
 {
-    struct CRYPTO_dynlock_value *value = NULL;
-    apr_pool_t *p = NULL;
-    apr_status_t rv;
-
-    /*
-     * We need a pool to allocate our mutex.  Since we can't clear
-     * allocated memory from a pool, create a subpool that we can blow
-     * away in the destruction callback.
-     */
-    rv = apr_pool_create(&p, dynlockpool);
-    if (rv != APR_SUCCESS) {
-        /* TODO log that fprintf(stderr, "Failed to create subpool for dynamic lock"); */
-        return NULL;
-    }
-
-    value = (struct CRYPTO_dynlock_value *)apr_palloc(p,
-                                                      sizeof(struct CRYPTO_dynlock_value));
-    if (!value) {
+    struct CRYPTO_dynlock_value *value = malloc(sizeof(struct CRYPTO_dynlock_value));
+    if (value == NULL) {
         /* TODO log that fprintf(stderr, "Failed to allocate dynamic lock structure"); */
         return NULL;
     }
-
-    value->pool = p;
-    /* Keep our own copy of the place from which we were created,
-       using our own pool. */
-    value->file = apr_pstrdup(p, file);
-    value->line = line;
-    rv = apr_thread_mutex_create(&(value->mutex), APR_THREAD_MUTEX_DEFAULT,
-                                p);
-    if (rv != APR_SUCCESS) {
+    if (tcn_mutex_init(&value->mutex) != 0) {
         /* TODO log that fprintf(stderr, "Failed to create thread mutex for dynamic lock"); */
-        apr_pool_destroy(p);
+        free(value);
         return NULL;
     }
     return value;
@@ -695,10 +665,10 @@ static void ssl_dyn_lock_function(int mode, struct CRYPTO_dynlock_value *l,
                            const char *file, int line)
 {
     if (mode & CRYPTO_LOCK) {
-        apr_thread_mutex_lock(l->mutex);
+        tcn_mutex_lock(&l->mutex);
     }
     else {
-        apr_thread_mutex_unlock(l->mutex);
+        tcn_mutex_unlock(&l->mutex);
     }
 }
 
@@ -708,29 +678,41 @@ static void ssl_dyn_lock_function(int mode, struct CRYPTO_dynlock_value *l,
 static void ssl_dyn_destroy_function(struct CRYPTO_dynlock_value *l,
                           const char *file, int line)
 {
-    apr_status_t rv;
-    rv = apr_thread_mutex_destroy(l->mutex);
-    if (rv != APR_SUCCESS) {
-        /* TODO log that fprintf(stderr, "Failed to destroy mutex for dynamic lock %s:%d", l->file, l->line); */
-    }
-
     /* Trust that whomever owned the CRYPTO_dynlock_value we were
      * passed has no future use for it...
      */
-    apr_pool_destroy(l->pool);
+    tcn_mutex_destroy(&l->mutex);
+    free(l);
 }
 
-static void ssl_thread_setup(apr_pool_t *p)
+static int ssl_thread_setup(void)
 {
     int i;
+    int num_locks;
+    tcn_mutex_t *locks;
 
-    ssl_lock_num_locks = CRYPTO_num_locks();
-    ssl_lock_cs = apr_palloc(p, ssl_lock_num_locks * sizeof(*ssl_lock_cs));
-
-    for (i = 0; i < ssl_lock_num_locks; i++) {
-        apr_thread_mutex_create(&(ssl_lock_cs[i]),
-                                APR_THREAD_MUTEX_DEFAULT, p);
+    if (ssl_lock_cs != NULL) {
+        // Already set up by a previous call to SSL.initialize(...).
+        return 0;
     }
+
+    num_locks = CRYPTO_num_locks();
+    locks = malloc(num_locks * sizeof(*locks));
+    if (locks == NULL) {
+        return -1;
+    }
+
+    for (i = 0; i < num_locks; i++) {
+        if (tcn_mutex_init(&locks[i]) != 0) {
+            while (--i >= 0) {
+                tcn_mutex_destroy(&locks[i]);
+            }
+            free(locks);
+            return -1;
+        }
+    }
+    ssl_lock_cs = locks;
+    ssl_lock_num_locks = num_locks;
 
     CRYPTO_THREADID_set_callback(ssl_set_thread_id);
     CRYPTO_set_locking_callback(ssl_thread_lock);
@@ -738,14 +720,10 @@ static void ssl_thread_setup(apr_pool_t *p)
     /* Set up dynamic locking scaffolding for OpenSSL to use at its
      * convenience.
      */
-    dynlockpool = p;
-
     CRYPTO_set_dynlock_create_callback(ssl_dyn_create_function);
     CRYPTO_set_dynlock_lock_callback(ssl_dyn_lock_function);
     CRYPTO_set_dynlock_destroy_callback(ssl_dyn_destroy_function);
-
-    apr_pool_cleanup_register(p, NULL, ssl_thread_cleanup,
-                              apr_pool_cleanup_null);
+    return 0;
 }
 #endif // OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
 
@@ -753,26 +731,28 @@ static void ssl_thread_setup(apr_pool_t *p)
 TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
 {
     int r = 0;
+    // Static message describing the failure, NULL on success.
+    const char *err = NULL;
 
     TCN_ALLOC_CSTRING(engine);
 
-    if (!tcn_global_pool) {
+    if (!tcn_library_initialized) {
         TCN_FREE_CSTRING(engine);
-        tcn_ThrowAPRException(e, APR_EINVAL);
-        return (jint)APR_EINVAL;
+        tcn_Throw(e, "Library.initialize0() must be called before SSL.initialize(...)");
+        return -1;
     }
     /* Check if already initialized */
     if (ssl_initialized++) {
         TCN_FREE_CSTRING(engine);
-        return (jint)APR_SUCCESS;
+        return 0;
     }
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     if (OpenSSL_version_num() < 0x0090700L) {
         TCN_FREE_CSTRING(engine);
-        tcn_ThrowAPRException(e, APR_EINVAL);
+        tcn_Throw(e, "Unsupported OpenSSL version (%s)", OpenSSL_version(OPENSSL_VERSION));
         ssl_initialized = 0;
-        return (jint)APR_EINVAL;
+        return -1;
     }
 #endif
 
@@ -793,10 +773,11 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
     /* Initialize thread support */
-    ssl_thread_setup(tcn_global_pool);
+    if (ssl_thread_setup() != 0) {
+        err = "Unable to set up the OpenSSL locking callbacks";
+        goto error;
+    }
 #endif // OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
-
-    apr_status_t err = APR_SUCCESS;
 
 #ifndef OPENSSL_NO_ENGINE
     if (J2S(engine)) {
@@ -811,7 +792,7 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
 
             if ((tcn_ssl_engine = ENGINE_by_id(J2S(engine))) == NULL
                 && (tcn_ssl_engine = ssl_try_load_engine(J2S(engine))) == NULL) {
-                err = APR_ENOTIMPL;
+                err = "Unable to load the requested engine";
             } else {
                 // ENGINE_by_id(...) may have failed before ssl_try_load_engine(...) loaded the engine, so don't leave
                 // its error in the error queue.
@@ -822,33 +803,33 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
                 }
 #endif
                 if (!ENGINE_set_default(tcn_ssl_engine, ENGINE_METHOD_ALL)) {
-                    err = APR_ENOTIMPL;
+                    err = "Unable to set the requested engine as default";
                 }
             }
 
-            if (err == APR_SUCCESS) {
+            if (err == NULL) {
                 // This code is based on libcurl:
                 // https://github.com/curl/curl/blob/curl-7_61_0/lib/vtls/openssl.c#L521
                 ui_method = UI_create_method((char *)"netty-tcnative user interface");
                 if (ui_method != NULL) {
                     if (UI_method_set_opener(ui_method, UI_method_get_opener(UI_OpenSSL())) != 0) {
-                        err = APR_EINVAL;
+                        err = "Unable to set up the engine UI method";
                         goto error;
                     }
                     if (UI_method_set_closer(ui_method, UI_method_get_closer(UI_OpenSSL())) != 0) {
-                        err = APR_EINVAL;
+                        err = "Unable to set up the engine UI method";
                         goto error;
                     }
                     if (UI_method_set_reader(ui_method, ssl_ui_reader) != 0) {
-                        err = APR_EINVAL;
+                        err = "Unable to set up the engine UI method";
                         goto error;
                     }
                     if (UI_method_set_writer(ui_method, ssl_ui_writer) != 0) {
-                        err = APR_EINVAL;
+                        err = "Unable to set up the engine UI method";
                         goto error;
                     }
                 } else {
-                    err = APR_EINVAL;
+                    err = "Unable to set up the engine UI method";
                     goto error;
                 }
             } else {
@@ -863,7 +844,7 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
 
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
     if (init_bio_methods() != 0) {
-        err = APR_ENOMEM;
+        err = "Unable to initialize the BIO methods";
         goto error;
     }
 #endif
@@ -874,24 +855,20 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
     if (r) {
         // TODO: Should we really do this as the user may want to inspect the error stack ?
         ERR_clear_error();
-        err = APR_ENOTIMPL;
+        err = "Unable to initialize the temporary keys";
         goto error;
     }
-    /*
-     * Let us cleanup the ssl library when the library is unloaded
-     */
-    apr_pool_cleanup_register(tcn_global_pool, NULL,
-                              ssl_init_cleanup,
-                              apr_pool_cleanup_null);
+    // The ssl library is cleaned up by ssl_init_cleanup() when the native library is unloaded,
+    // see netty_internal_tcnative_SSL_JNI_OnUnLoad(...).
     TCN_FREE_CSTRING(engine);
 
-    return (jint)APR_SUCCESS;
+    return 0;
 
 error:
     TCN_FREE_CSTRING(engine);
-    ssl_init_cleanup(NULL);
-    tcn_ThrowAPRException(e, err);
-    return (jint)err;
+    ssl_init_cleanup();
+    tcn_ThrowException(e, err);
+    return -1;
 }
 
 TCN_IMPLEMENT_CALL(jlong, SSL, newMemBIO)(TCN_STDARGS)
@@ -2964,5 +2941,10 @@ jint netty_internal_tcnative_SSL_JNI_OnLoad(JNIEnv* env, const char* packagePref
 }
 
 void netty_internal_tcnative_SSL_JNI_OnUnLoad(JNIEnv* env, const char* packagePrefix) {
+    // Clean up the ssl library, this is a no-op if SSL.initialize(...) was never called successfully.
+    ssl_init_cleanup();
+#if OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
+    ssl_thread_cleanup();
+#endif // OPENSSL_VERSION_NUMBER < 0x10100000L || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2090000fL)
     netty_jni_util_unregister_natives(env, packagePrefix, SSL_CLASSNAME);
 }

@@ -72,8 +72,8 @@ public final class MuslLoadCheck {
 
     private static void init() throws Exception {
         // Library.initialize() delegates to initialize("provided", null), which loads nothing
-        // further and then runs initialize0() and SSL.initialize(). This is where APR and
-        // BoringSSL actually start up, and it is the step boringssl-static's own NativeTest
+        // further and then runs initialize0() and SSL.initialize(). This is where
+        // BoringSSL actually starts up, and it is the step boringssl-static's own NativeTest
         // never reaches.
         if (!io.netty.internal.tcnative.Library.initialize()) {
             throw new IllegalStateException("Library.initialize() returned false");
