@@ -379,6 +379,7 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mod
     if (ctx == NULL) {
         char err[ERR_LEN];
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Failed to initialize SSL_CTX (%s)", err);
         goto cleanup;
     }
@@ -617,6 +618,7 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCipherSuite)(TCN_STDARGS, jlong ctx,
     if (rv == JNI_FALSE) {
         char err[ERR_LEN];
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Unable to configure permitted SSL ciphers (%s)", err);
     }
     TCN_FREE_CSTRING(ciphers);
@@ -902,6 +904,7 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCertificate)(TCN_STDARGS, jlong ctx,
     if ((p = strrchr(cert_file, '.')) != NULL && strcmp(p, ".pkcs12") == 0) {
         if (!ssl_load_pkcs12(c, cert_file, &pkey, &xcert, 0)) {
             ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+            ERR_clear_error();
             tcn_Throw(e, "Unable to load certificate %s (%s)",
                       cert_file, err);
             rv = JNI_FALSE;
@@ -910,6 +913,7 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCertificate)(TCN_STDARGS, jlong ctx,
     } else {
         if ((pkey = load_pem_key(c, key_file)) == NULL) {
             ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+            ERR_clear_error();
             tcn_Throw(e, "Unable to load certificate key %s (%s)",
                       key_file, err);
             rv = JNI_FALSE;
@@ -917,6 +921,7 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCertificate)(TCN_STDARGS, jlong ctx,
         }
         if ((xcert = load_pem_cert(c, cert_file)) == NULL) {
             ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+            ERR_clear_error();
             tcn_Throw(e, "Unable to load certificate %s (%s)",
                       cert_file, err);
             rv = JNI_FALSE;
@@ -925,18 +930,21 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setCertificate)(TCN_STDARGS, jlong ctx,
     }
     if (SSL_CTX_use_certificate(c->ctx, xcert) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Error setting certificate (%s)", err);
         rv = JNI_FALSE;
         goto cleanup;
     }
     if (SSL_CTX_use_PrivateKey(c->ctx, pkey) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Error setting private key (%s)", err);
         rv = JNI_FALSE;
         goto cleanup;
     }
     if (SSL_CTX_check_private_key(c->ctx) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Private key does not match the certificate public key (%s)",
                   err);
         rv = JNI_FALSE;
@@ -2339,9 +2347,23 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setCertificateCallback)(TCN_STDARGS, jlong 
 // Support for SSL_PRIVATE_KEY_METHOD.
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
 
+// Copies the result of a private key operation into the output buffer of BoringSSL / AWS-LC.
+// The caller must have checked that len <= max_out.
+//
+// We use GetByteArrayRegion(...) as GetByteArrayElements(...) may hand out a temporary copy of the array that we
+// would then need to copy again. This copy would be released without being cleansed, which would leave the result
+// (for decrypt this is the premaster secret) in freed native memory.
+static int copy_private_key_result(JNIEnv *e, jbyteArray resultBytes, int len, uint8_t *out) {
+    (*e)->GetByteArrayRegion(e, resultBytes, 0, len, (jbyte*) out);
+    if ((*e)->ExceptionCheck(e) != JNI_FALSE) {
+        (*e)->ExceptionClear(e);
+        return 0;
+    }
+    return 1;
+}
+
 // Copies the result of a completed SSLPrivateKeyMethodTask to the output buffer of BoringSSL / AWS-LC.
 static enum ssl_private_key_result_t tcn_private_key_task_result(JNIEnv *e, jobject task, uint8_t *out, size_t *out_len, size_t max_out) {
-    jbyte* b = NULL;
     int arrayLen = 0;
 
     jint returnValue = (*e)->GetIntField(e, task, sslTask_returnValue);
@@ -2359,12 +2381,10 @@ static enum ssl_private_key_result_t tcn_private_key_task_result(JNIEnv *e, jobj
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
         return ssl_private_key_failure;
     }
-    if ((b = (*e)->GetByteArrayElements(e, resultBytes, NULL)) == NULL) {
+    if (!copy_private_key_result(e, resultBytes, arrayLen, out)) {
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
         return ssl_private_key_failure;
     }
-    memcpy(out, b, arrayLen);
-    (*e)->ReleaseByteArrayElements(e, resultBytes, b, JNI_ABORT);
     *out_len = arrayLen;
     NETTY_JNI_UTIL_DELETE_LOCAL(e, resultBytes);
     return ssl_private_key_success;
@@ -2988,11 +3008,13 @@ TCN_IMPLEMENT_CALL(void, SSLContext, enableOcsp)(TCN_STDARGS, jlong ctx, jboolea
     //
     const int *arg = (client ? &OCSP_CLIENT_ACK : &OCSP_SERVER_ACK);
     if (SSL_CTX_set_tlsext_status_arg(c->ctx, (void*) arg) <= 0L) {
+        ERR_clear_error();
         tcn_ThrowException(e, "SSL_CTX_set_tlsext_status_arg() failed");
         return;
     }
 
     if (SSL_CTX_set_tlsext_status_cb(c->ctx, openssl_ocsp_callback) <= 0L) {
+        ERR_clear_error();
         tcn_ThrowException(e, "SSL_CTX_set_tlsext_status_cb() failed");
         return;
     }
@@ -3163,6 +3185,7 @@ TCN_IMPLEMENT_CALL(jint, SSLContext, addCertificateCompressionAlgorithm0)(TCN_ST
     }
     if (!result) {
         (*e)->DeleteGlobalRef(e, algoRef);
+        ERR_clear_error();
         tcn_ThrowException(e, "Failed trying to add certificate compression algorithm");
     }
     return result;
@@ -3182,6 +3205,7 @@ TCN_IMPLEMENT_CALL(void, SSLContext, addCredential)(TCN_STDARGS, jlong ctx, jlon
 
     int result = SSL_CTX_add1_credential(c->ctx, credential);
     if (result == 0) {
+        ERR_clear_error();
         tcn_Throw(e, "Failed to add credential to SSL_CTX");
     }
 #else

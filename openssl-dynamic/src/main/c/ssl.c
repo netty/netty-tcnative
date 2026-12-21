@@ -813,6 +813,9 @@ TCN_IMPLEMENT_CALL(jint, SSL, initialize)(TCN_STDARGS, jstring engine)
                 && (tcn_ssl_engine = ssl_try_load_engine(J2S(engine))) == NULL) {
                 err = APR_ENOTIMPL;
             } else {
+                // ENGINE_by_id(...) may have failed before ssl_try_load_engine(...) loaded the engine, so don't leave
+                // its error in the error queue.
+                ERR_clear_error();
 #ifdef ENGINE_CTRL_CHIL_SET_FORKCHECK
                 if (strcmp(J2S(engine), "chil") == 0) {
                     ENGINE_ctrl(tcn_ssl_engine, ENGINE_CTRL_CHIL_SET_FORKCHECK, 1, 0, 0);
@@ -960,6 +963,7 @@ TCN_IMPLEMENT_CALL(jlong /* SSL * */, SSL, newSSL)(TCN_STDARGS,
     TCN_CHECK_NULL(c, ctx, 0);
 
     if ((ssl = SSL_new(c->ctx)) == NULL) {
+        ERR_clear_error();
         tcn_ThrowException(e, "cannot create new ssl");
         return 0;
     }
@@ -1357,6 +1361,8 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getPeerCertChain)(TCN_STDARGS,
         length = i2d_X509(cert, &buf);
         if (length < 0) {
             OPENSSL_free(buf);
+            // Nothing reports the error of i2d_X509(...) to the caller, so don't leave it in the error queue.
+            ERR_clear_error();
             // In case of error just return an empty byte[][]
             return (*e)->NewObjectArray(e, 0, byteArrayClass, NULL);
         }
@@ -1422,6 +1428,13 @@ TCN_IMPLEMENT_CALL(jbyteArray, SSL, getPeerCertificate)(TCN_STDARGS,
     }
 
     length = i2d_X509(cert, &buf);
+    if (length < 0) {
+        // Nothing reports the error of i2d_X509(...) to the caller, so don't leave it in the error queue.
+        ERR_clear_error();
+        X509_free(cert);
+        OPENSSL_free(buf);
+        return NULL;
+    }
 #endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
 
     if ((bArray = (*e)->NewByteArray(e, length)) != NULL) {
@@ -1799,6 +1812,7 @@ TCN_IMPLEMENT_CALL(jboolean, SSL, setCipherSuites)(TCN_STDARGS, jlong ssl,
     if (rv == JNI_FALSE) {
         char err[ERR_LEN];
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Unable to configure permitted SSL ciphers (%s)", err);
     }
     TCN_FREE_CSTRING(ciphers);
@@ -2006,6 +2020,7 @@ TCN_IMPLEMENT_CALL(void, SSL, setTlsExtHostName0)(TCN_STDARGS, jlong ssl, jstrin
     if (SSL_set_tlsext_host_name(ssl_, J2S(hostname)) != 1) {
         char err[ERR_LEN];
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "Unable to set TLS servername extension (%s)", err);
     }
 
@@ -2053,6 +2068,7 @@ TCN_IMPLEMENT_CALL(void, SSL, setHostNameValidation)(TCN_STDARGS, jlong ssl, jin
     if (X509_VERIFY_PARAM_set1_host(param, hostname, hostnameLen) != 1) {
         char err[ERR_LEN];
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
         tcn_Throw(e, "X509_VERIFY_PARAM_set1_host error (%s)", err);
     }
     (*e)->ReleaseStringUTFChars(e, hostnameString, hostname);
@@ -2268,6 +2284,10 @@ TCN_IMPLEMENT_CALL(jlong, SSL, parseX509Chain)(TCN_STDARGS, jlong x509ChainBio)
         tcn_throwOutOfMemoryError(e, "Unable to allocate memory for certificate chain");
         goto cleanup;
     }
+    // Start with an empty error queue so the check after the loop only sees the errors produced while parsing,
+    // and not a stale one that a previous call on this thread left behind.
+    ERR_clear_error();
+
     // Only read CERTIFICATE blocks and skip everything else, like PEM_read_bio_X509(...) does in the OpenSSL code
     // path below. Otherwise any other block, like the private key of a PEM file that contains the certificate and
     // its key, would be added to the chain and so be sent to the remote peer during the handshake.
@@ -2284,6 +2304,10 @@ TCN_IMPLEMENT_CALL(jlong, SSL, parseX509Chain)(TCN_STDARGS, jlong x509ChainBio)
         tcn_throwOutOfMemoryError(e, "Unable to allocate memory for certificate chain");
         goto cleanup;
     }
+    // Start with an empty error queue so the check after the loop only sees the errors produced while parsing,
+    // and not a stale one that a previous call on this thread left behind.
+    ERR_clear_error();
+
     while ((cert = PEM_read_bio_X509(cert_bio, NULL, NULL, NULL)) != NULL) {
         if (sk_X509_push(chain, cert) <= 0) {
 #endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
@@ -2297,12 +2321,13 @@ TCN_IMPLEMENT_CALL(jlong, SSL, parseX509Chain)(TCN_STDARGS, jlong x509ChainBio)
 #endif // !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_IS_AWSLC)
     }
 
-    // ensure that if we have an error its just for EOL.
-    if ((error = ERR_peek_error()) > 0) {
+    // ensure that if we have an error its just for EOL. Look at the last error, as this is the one that made the
+    // loop stop.
+    if ((error = ERR_peek_last_error()) > 0) {
         if (!(ERR_GET_LIB(error) == ERR_LIB_PEM
               && ERR_GET_REASON(error) == PEM_R_NO_START_LINE)) {
 
-            ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+            ERR_error_string_n(error, err, ERR_LEN);
             tcn_Throw(e, "Invalid format (%s)", err);
             goto cleanup;
         }
@@ -2534,6 +2559,7 @@ TCN_IMPLEMENT_CALL(void, SSL, enableOcsp)(TCN_STDARGS, jlong ssl) {
 
 #else
     if (SSL_set_tlsext_status_type(ssl_, TLSEXT_STATUSTYPE_ocsp) != 1L) {
+        ERR_clear_error();
         tcn_ThrowException(e, "SSL_set_tlsext_status_type() failed");
         return;
     }
@@ -2577,6 +2603,7 @@ TCN_IMPLEMENT_CALL(void, SSL, setOcspResponse)(TCN_STDARGS, jlong ssl, jbyteArra
     OPENSSL_free(value);
 
     if (code != 1) {
+        ERR_clear_error();
         tcn_ThrowException(e, "SSL_set_ocsp_response() failed");
         return;
     }
@@ -2594,6 +2621,7 @@ TCN_IMPLEMENT_CALL(void, SSL, setOcspResponse)(TCN_STDARGS, jlong ssl, jbyteArra
     (*e)->GetByteArrayRegion(e, response, 0, length, (jbyte*)value);
     if (SSL_set_tlsext_status_ocsp_resp(ssl_, value, length) != 1L) {
         OPENSSL_free(value);
+        ERR_clear_error();
         tcn_ThrowException(e, "SSL_set_tlsext_status_ocsp_resp() failed");
         return;
     }
@@ -2810,6 +2838,7 @@ TCN_IMPLEMENT_CALL(void, SSL, addCredential)(TCN_STDARGS, jlong ssl, jlong cred)
 
     int result = SSL_add1_credential(ssl_, credential);
     if (result == 0) {
+        ERR_clear_error();
         tcn_Throw(e, "Failed to add credential to SSL");
     }
 #else
