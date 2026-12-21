@@ -2723,20 +2723,32 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
 #elif defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     // Using a different API in BoringSSL
     // https://boringssl.googlesource.com/boringssl/+/ba16a1e405c617f4179bd780ad15522fb25b0a65%5E%21/
-    int i;
-    int num_known_sigalgs = 0;
+    size_t i;
+    jsize num_known_sigalgs = 0;
+    jsize idx = 0;
     jobjectArray array = NULL;
     jstring algString = NULL;
     const char *alg = NULL;
-    const char** algs = NULL;
     const uint16_t *peer_sigalgs = NULL;
     size_t num_peer_sigalgs = SSL_get0_peer_verify_algorithms(ssl_, &peer_sigalgs);
 
-    if (num_peer_sigalgs <= 0) {
+    if (num_peer_sigalgs == 0) {
         return NULL;
     }
 
-    if ((algs = OPENSSL_malloc(sizeof(char*) * num_peer_sigalgs)) == NULL) {
+    // The names are static strings, so there is no need to copy them somewhere: count the known ones first and
+    // look them up again while filling the array.
+    for (i = 0; i < num_peer_sigalgs; i++) {
+        if (SSL_get_signature_algorithm_name(peer_sigalgs[i], false) != NULL) {
+            num_known_sigalgs++;
+        }
+    }
+
+    if (num_known_sigalgs == 0) {
+        return NULL;
+    }
+
+    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
         return NULL;
     }
 
@@ -2746,30 +2758,14 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
             continue;
         }
 
-        algs[num_known_sigalgs++] = alg;
-    }
-
-    if (num_known_sigalgs == 0) {
-        goto complete;
-    }
-
-    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
-        goto complete;
-    }
-
-    for (i = 0; i < num_known_sigalgs; i++) {
-        if ((algString = (*e)->NewStringUTF(e, algs[i])) == NULL) {
+        if ((algString = (*e)->NewStringUTF(e, alg)) == NULL) {
             // something is wrong we should better bail out.
-            array = NULL;
-            goto complete;
+            return NULL;
         }
 
-        (*e)->SetObjectArrayElement(e, array, i, algString);
+        (*e)->SetObjectArrayElement(e, array, idx++, algString);
         (*e)->DeleteLocalRef(e, algString);
     }
-
-complete:
-    OPENSSL_free(algs);
     return array;
 #else
 
