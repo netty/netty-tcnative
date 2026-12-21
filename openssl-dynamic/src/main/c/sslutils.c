@@ -482,6 +482,10 @@ static int SSL_CTX_setup_certs(SSL_CTX *ctx, BIO *bio, bool skipfirst, bool ca)
     unsigned long err;
     int n = 0;
 
+    // Start with an empty error queue so the EOF check below only sees the errors produced while parsing, and not a
+    // stale one that a previous call on this thread left behind.
+    ERR_clear_error();
+
     /* optionally skip a leading server certificate */
     if (skipfirst) {
         if ((x509 = PEM_read_bio_X509(bio, NULL, NULL, NULL)) == NULL) {
@@ -531,10 +535,6 @@ static int SSL_CTX_setup_certs(SSL_CTX *ctx, BIO *bio, bool skipfirst, bool ca)
             n++;
         }
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-        SSL_CTX_set0_client_CAs(ctx, names);
-#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-
     } else {
 
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
@@ -555,14 +555,24 @@ static int SSL_CTX_setup_certs(SSL_CTX *ctx, BIO *bio, bool skipfirst, bool ca)
 #endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
 
     }
-    /* Make sure that only the error is just an EOF */
-    if ((err = ERR_peek_error()) > 0) {
+    /* Make sure that only the error is just an EOF, this is the last error as it made the loop stop */
+    if ((err = ERR_peek_last_error()) > 0) {
         if (!(   ERR_GET_LIB(err) == ERR_LIB_PEM
               && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
+#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
+            // Don't install a partial list of CAs.
+            sk_CRYPTO_BUFFER_pop_free(names, CRYPTO_BUFFER_free); // safe with NULL
+#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
             return -1;
         }
         ERR_clear_error();
     }
+#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
+    // Only install the CAs once we know that the whole input was parsed, names is only non NULL if ca is true.
+    if (names != NULL) {
+        SSL_CTX_set0_client_CAs(ctx, names);
+    }
+#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     return n;
 }
 
@@ -587,6 +597,10 @@ int tcn_SSL_use_certificate_chain_bio(SSL *ssl, BIO *bio, bool skipfirst)
     unsigned long err;
     int n;
 
+    // Start with an empty error queue so the EOF check below only sees the errors produced while parsing, and not a
+    // stale one that a previous call on this thread left behind.
+    ERR_clear_error();
+
     /* optionally skip a leading server certificate */
     if (skipfirst) {
         if ((x509 = PEM_read_bio_X509(bio, NULL, NULL, NULL)) == NULL) {
@@ -605,8 +619,8 @@ int tcn_SSL_use_certificate_chain_bio(SSL *ssl, BIO *bio, bool skipfirst)
         }
         n++;
     }
-    /* Make sure that only the error is just an EOF */
-    if ((err = ERR_peek_error()) > 0) {
+    /* Make sure that only the error is just an EOF, this is the last error as it made the loop stop */
+    if ((err = ERR_peek_last_error()) > 0) {
         if (!(   ERR_GET_LIB(err) == ERR_LIB_PEM
               && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
             return -1;
