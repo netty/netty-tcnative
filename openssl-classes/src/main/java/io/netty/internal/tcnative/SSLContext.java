@@ -740,6 +740,10 @@ public final class SSLContext {
      *
      * This method is currently only supported when {@code BoringSSL} and {@code AWS-LC} is used.
      *
+     * If tasks are not used (see {@link #setUseTasks(long, boolean)}) the operation runs on the thread that drives
+     * the handshake and the {@link AsyncSSLPrivateKeyMethod} must notify the {@link ResultCallback} before it
+     * returns, otherwise the operation fails.
+     *
      * @param ctx context to use
      * @param method method to use for the given context.
      */
