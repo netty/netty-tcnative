@@ -56,14 +56,14 @@ static int compress(jobject compression_algorithm, jmethodID compress_method, SS
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
         return 0; // Unable to reserve space for compressed data
     }
-    jbyte* resultData = (*e)->GetByteArrayElements(e, resultArray, NULL);
-    if (resultData == NULL) {
-        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
+    // Copy directly into the reserved space. GetByteArrayElements(...) would hand out a temporary copy that we
+    // would then need to copy again.
+    (*e)->GetByteArrayRegion(e, resultArray, 0, resultLen, (jbyte*) outData);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
+    if ((*e)->ExceptionCheck(e) != JNI_FALSE) {
+        (*e)->ExceptionClear(e);
         return 0;
     }
-    memcpy(outData, resultData, resultLen);
-    (*e)->ReleaseByteArrayElements(e, resultArray, resultData, JNI_ABORT);
-    NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
     if (!CBB_did_write(out, resultLen)) {
         return 0; // Unable to advance bytes written to CBB
     }
@@ -112,21 +112,22 @@ static int decompress(jobject compression_algorithm, jmethodID decompress_method
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
         return 0; // Unexpected uncompressed length
     }
-    jbyte* resultData = (*e)->GetByteArrayElements(e, resultArray, NULL);
-    if (resultData == NULL) {
-        NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
-        return 0;
-    }
     uint8_t* outData;
     if (!((*out) = CRYPTO_BUFFER_alloc(&outData, uncompressed_len))) {
         // Unable to allocate certificate decompression buffer
-        (*e)->ReleaseByteArrayElements(e, resultArray, resultData, JNI_ABORT);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
         return 0;
     }
-    memcpy(outData, resultData, uncompressed_len);
-    (*e)->ReleaseByteArrayElements(e, resultArray, resultData, JNI_ABORT);
+    // Copy directly into the CRYPTO_BUFFER. GetByteArrayElements(...) would hand out a temporary copy that we
+    // would then need to copy again.
+    (*e)->GetByteArrayRegion(e, resultArray, 0, resultLen, (jbyte*) outData);
     NETTY_JNI_UTIL_DELETE_LOCAL(e, resultArray);
+    if ((*e)->ExceptionCheck(e) != JNI_FALSE) {
+        (*e)->ExceptionClear(e);
+        CRYPTO_BUFFER_free(*out);
+        *out = NULL;
+        return 0;
+    }
     return 1; // Success
 }
 
