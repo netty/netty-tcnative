@@ -786,35 +786,47 @@ int tcn_SSL_callback_alpn_select_proto(SSL* ssl, const unsigned char **out, unsi
 }
 
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-// Copies the signature algorithm ids of the given Java array into a newly allocated array of 16 bit values, which
-// has to be freed with OPENSSL_free(...). Returns NULL if this fails, and throws an IllegalArgumentException if an id
-// is out of range.
-uint16_t *tcn_new_signature_algorithms(JNIEnv *e, jintArray prefs, size_t *out_len) {
+// Copies the signature algorithm ids of the given Java array into an array of 16 bit values. The (stack allocated)
+// buffer of the caller is used if it is large enough, otherwise the values are copied into a newly allocated array.
+// The returned array has to be released with OPENSSL_free(...) if (and only if) it is not the passed in buffer.
+// Returns NULL if this fails, and throws an IllegalArgumentException if an id is out of range.
+uint16_t *tcn_new_signature_algorithms(JNIEnv *e, jintArray prefs, uint16_t *buf, size_t buf_len, size_t *out_len) {
     jsize len = (*e)->GetArrayLength(e, prefs);
     if (len <= 0) {
         return NULL;
     }
-    jint *prefs_data = (*e)->GetIntArrayElements(e, prefs, NULL);
-    if (prefs_data == NULL) {
+    uint16_t *algs = buf;
+    if ((size_t) len > buf_len && (algs = OPENSSL_malloc(sizeof(uint16_t) * len)) == NULL) {
+        tcn_throwOutOfMemoryError(e, "OPENSSL_malloc failed");
         return NULL;
     }
-    uint16_t *algs = OPENSSL_malloc(sizeof(uint16_t) * len);
-    if (algs == NULL) {
-        (*e)->ReleaseIntArrayElements(e, prefs, prefs_data, JNI_ABORT);
-        return NULL;
-    }
-    for (jsize i = 0; i < len; i++) {
-        // The Java side checks the ids as well, but the array can be modified in between.
-        if (prefs_data[i] < 0 || prefs_data[i] > 0xFFFF) {
-            (*e)->ReleaseIntArrayElements(e, prefs, prefs_data, JNI_ABORT);
-            OPENSSL_free(algs);
-            tcn_ThrowIllegalArgumentException(e, "signature algorithm id out of range (must be 0..65535)");
-            return NULL;
+    // Copy the ids in chunks into a small buffer on the stack. GetIntArrayElements(...) would hand out a temporary
+    // copy of the whole array.
+    jint chunk[16];
+    jsize pos = 0;
+    while (pos < len) {
+        jsize n = len - pos < (jsize) (sizeof(chunk) / sizeof(chunk[0])) ?
+                len - pos : (jsize) (sizeof(chunk) / sizeof(chunk[0]));
+        (*e)->GetIntArrayRegion(e, prefs, pos, n, chunk);
+        if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+            goto fail;
         }
-        algs[i] = (uint16_t) prefs_data[i];
+        for (jsize i = 0; i < n; i++) {
+            // The Java side checks the ids as well, but the array can be modified in between.
+            if (chunk[i] < 0 || chunk[i] > 0xFFFF) {
+                tcn_ThrowIllegalArgumentException(e, "signature algorithm id out of range (must be 0..65535)");
+                goto fail;
+            }
+            algs[pos + i] = (uint16_t) chunk[i];
+        }
+        pos += n;
     }
-    (*e)->ReleaseIntArrayElements(e, prefs, prefs_data, JNI_ABORT);
     *out_len = (size_t) len;
     return algs;
+fail:
+    if (algs != buf) {
+        OPENSSL_free(algs);
+    }
+    return NULL;
 }
 #endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
