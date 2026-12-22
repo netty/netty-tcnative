@@ -75,7 +75,9 @@ jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
     // ISO-8859-1 maps every byte to the char with the same value, so this is the same as the decoding below.
     jchar chars[256];
     if (l <= sizeof(chars) / sizeof(chars[0])) {
-        for (size_t i = 0; i < l; i++) {
+        size_t i;
+        // Declare i outside of the loop as older compilers default to C89 where this is not allowed in the for.
+        for (i = 0; i < l; i++) {
             chars[i] = (unsigned char) str[i];
         }
         return (*env)->NewString(env, chars, (jsize) l);
