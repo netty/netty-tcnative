@@ -1,0 +1,178 @@
+name: Seed Maven cache
+
+# This is the only workflow that writes the Maven repository caches used by the PR validation (ci-pr.yml) and the
+# other build workflows (ci-build.yml, codeql-analysis.yml), those only restore them.
+#
+# Why: GitHub caches are immutable, scoped to the branch (a PR can read its own and its base branch's caches, not the
+# ones of other PRs) and share a 10 GB quota per repository with least-recently-used eviction. When every PR job saved
+# its own copy, the PR scoped copies pushed the ones of the default branch out, so PRs started cold and had to download
+# everything from Maven Central, which in turn rate limits the shared GitHub runner addresses.
+#
+# A cache is only saved when everything was resolved successfully, a partially populated cache would be frozen under its
+# key as it can't be overwritten later.
+#
+# The key is derived from all pom.xml files, so the workflow only needs to run when one of them changes. The schedule
+# re-creates a cache that got evicted and, as restoring counts as an access, keeps the existing ones from expiring
+# (GitHub evicts caches that were not accessed for 7 days).
+#
+# Only the Maven plugins and the dependencies of the parent pom are resolved, which is what the builds fetch from Maven
+# Central. Nothing is compiled, so no native library (BoringSSL, APR, ...) is built here. The surefire provider is not
+# part of the seed as it is only resolved when tests are executed, the jobs that run tests still download it.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '**/pom.xml'
+      - '.github/workflows/ci-maven-cache.yml'
+
+  schedule:
+    - cron: '15 2 * * *'  # At 02:15 every day.
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_OPTS: -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
+
+# A newer push has a newer key, so there is no point in finishing the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Used by build-pr (docker, all setups) in ci-pr.yml and by build in ci-build.yml, which mount ~/.m2/repository of the
+  # runner into the containers, and by codeql-analysis.yml.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners. Use the same
+      # settings as the jobs that restore this cache.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # cache-hit is only 'true' for an exact match of the key, a match on one of the restore-keys (an older seed) is
+      # used as the starting point so only the difference needs to be downloaded.
+      - name: Restore local Maven repository
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-linux-
+
+      # 1. The plugins of all modules (including the ones only bound in the native build) and their dependencies.
+      # 2. The dependencies declared in the parent pom (netty-jni-util sources, the test dependencies), the modules
+      #    only depend on each other.
+      # 3. The plugins of the profile that is used for the aarch64 cross-compile.
+      - name: Resolve the dependencies
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          ./mvnw -B -ntp --file pom.xml dependency:resolve-plugins
+          ./mvnw -B -ntp --file pom.xml -N dependency:resolve
+          ./mvnw -B -ntp --file pom.xml -Plinux-aarch64 dependency:resolve-plugins
+
+      - name: Save local Maven repository
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+
+  # Used by build-pr-windows in ci-pr.yml.
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners. Use the same
+      # settings as the jobs that restore this cache.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      - name: Restore local Maven repository
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-windows-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-windows-
+
+      # Keep in sync with build-pr-windows in ci-pr.yml.
+      - name: Set up JDK 8
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          java-version: 8
+          distribution: zulu
+
+      # One step per command, PowerShell does not fail the step when a command that is not the last one fails.
+      - name: Resolve the plugins
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: ./mvnw.cmd -B -ntp --file pom.xml dependency:resolve-plugins
+
+      - name: Resolve the dependencies
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: ./mvnw.cmd -B -ntp --file pom.xml -N dependency:resolve
+
+      - name: Save local Maven repository
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-windows-${{ hashFiles('**/pom.xml') }}
+
+  # Used by build-pr-macos in ci-pr.yml. The plugins that are bound depend on the architecture, so one cache for each.
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-15-intel, macos-15 ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners. Use the same
+      # settings as the jobs that restore this cache.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      - name: Restore local Maven repository
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-macos-${{ matrix.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-macos-${{ matrix.os }}-
+
+      # Keep in sync with build-pr-macos in ci-pr.yml.
+      - name: Set up JDK 8
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+
+      - name: Resolve the dependencies
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          ./mvnw -B -ntp --file pom.xml dependency:resolve-plugins
+          ./mvnw -B -ntp --file pom.xml -N dependency:resolve
+
+      - name: Save local Maven repository
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-macos-${{ matrix.os }}-${{ hashFiles('**/pom.xml') }}
