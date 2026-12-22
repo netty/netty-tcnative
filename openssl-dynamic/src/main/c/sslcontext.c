@@ -2609,7 +2609,9 @@ static int tcn_new_session_cb(SSL *ssl, SSL_SESSION *session) {
     tcn_ssl_ctxt_t *c = NULL;
 
     TCN_GET_SSL_CTX(ssl, c);
-    TCN_ASSERT(c != NULL);
+    if (c == NULL) {
+        return 0;
+    }
 
     if (tcn_get_java_env(&e) != JNI_OK) {
         return 0;
@@ -2621,6 +2623,10 @@ static int tcn_new_session_cb(SSL *ssl, SSL_SESSION *session) {
     result = (*e)->CallBooleanMethod(e, c->ssl_session_cache, c->ssl_session_cache_creation_method, P2J(ssl), P2J(session));
 
     if ((*e)->ExceptionCheck(e)) {
+        // We are called from within SSL_do_handshake / SSL_read, so the exception must not stay pending as other
+        // callbacks may call into Java before we return to Java. Returning 0 tells OpenSSL that we did not take
+        // ownership of the session.
+        (*e)->ExceptionClear(e);
         return 0;
     }
 
@@ -2643,7 +2649,9 @@ static SSL_SESSION* tcn_get_session_cb(SSL *ssl, unsigned char *session_id, int 
     jbyteArray bArray = NULL;
 
     TCN_GET_SSL_CTX(ssl, c);
-    TCN_ASSERT(c != NULL);
+    if (c == NULL) {
+        return NULL;
+    }
 
     if (tcn_get_java_env(&e) != JNI_OK) {
         return NULL;
@@ -2653,6 +2661,11 @@ static SSL_SESSION* tcn_get_session_cb(SSL *ssl, unsigned char *session_id, int 
     }
 
     if ((bArray = (*e)->NewByteArray(e, len)) == NULL) {
+        // The allocation may have failed with an exception pending. Clear it as we must not leave an
+        // exception pending when returning from a native callback.
+        if ((*e)->ExceptionCheck(e)) {
+            (*e)->ExceptionClear(e);
+        }
         return NULL;
     }
 
@@ -2662,6 +2675,9 @@ static SSL_SESSION* tcn_get_session_cb(SSL *ssl, unsigned char *session_id, int 
     NETTY_JNI_UTIL_DELETE_LOCAL(e, bArray);
 
     if ((*e)->ExceptionCheck(e)) {
+        // We are called from within SSL_do_handshake, so the exception must not stay pending as other callbacks
+        // may call into Java before we return to Java. Treat it as a cache miss.
+        (*e)->ExceptionClear(e);
         return NULL;
     }
     if (result == -1) {
