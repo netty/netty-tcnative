@@ -2387,6 +2387,12 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
 
     TCN_CHECK_NULL(cchain, chain, /* void */);
 
+    if (numCerts <= 0) {
+        // Nothing was put on the OpenSSL error queue in this case, so don't use ERR_get_error() for the message.
+        tcn_Throw(e, "Error setting certificate (no certificate in chain)");
+        return;
+    }
+
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     if ((certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts)) == NULL) {
         tcn_Throw(e, "OPENSSL_malloc returned NULL");
@@ -2396,23 +2402,26 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
     for (i = 0; i < numCerts; i++) {
         certs[i] = sk_CRYPTO_BUFFER_value(cchain, i);
     }
-#endif
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-    if (numCerts <= 0 || SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
-#else
-    // SSL_use_certificate will increment the reference count of the cert.
-    if (numCerts <= 0 || SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
-#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-
+    if (SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
         ERR_clear_error();
         tcn_Throw(e, "Error setting certificate (%s)", err);
+        // No return here, certs must be freed in any case and nothing else is done after that.
     }
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     OPENSSL_free(certs);
 #else
+    // SSL_use_certificate will increment the reference count of the cert.
+    if (SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
+        ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
+        tcn_Throw(e, "Error setting certificate (%s)", err);
+        // Return now as otherwise we would continue and might call tcn_Throw(...) again while an exception is
+        // already pending.
+        return;
+    }
+
     if (pkey != NULL) {
         // SSL_use_PrivateKey will increment the reference count of the key.
         if (SSL_use_PrivateKey(ssl_, pkey) <= 0) {
