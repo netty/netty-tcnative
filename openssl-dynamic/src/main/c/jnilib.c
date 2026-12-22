@@ -61,6 +61,23 @@ static jobject   jCharset_latin1; /* java.nio.charset.StandardCharsets.ISO_8859_
 static jclass    byteArrayClass;
 static char const* staticPackagePrefix = NULL;
 
+// Host names and protocol names are short (at most 255 bytes), so widen them into a buffer on the stack and create
+// the String directly. This saves allocating a temporary byte[] and calling the String constructor.
+// ISO-8859-1 maps every byte to the char with the same value, so this is the same as the decoding in
+// tcn_new_stringn. This is a separate function so the buffer is only part of the stack frame of the short path.
+#define TCN_SHORT_STRING_MAX 256
+
+static jstring tcn_new_short_string(JNIEnv *env, const char *str, size_t l)
+{
+    jchar chars[TCN_SHORT_STRING_MAX];
+    size_t i;
+
+    for (i = 0; i < l; i++) {
+        chars[i] = (unsigned char) str[i];
+    }
+    return (*env)->NewString(env, chars, (jsize) l);
+}
+
 jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
 {
     jstring result = NULL;
@@ -70,17 +87,8 @@ jstring tcn_new_stringn(JNIEnv *env, const char *str, size_t l)
         return NULL;
     }
 
-    // Host names and protocol names are short, so widen them into a buffer on the stack and create the String
-    // directly. This saves allocating a temporary byte[] and calling the String constructor.
-    // ISO-8859-1 maps every byte to the char with the same value, so this is the same as the decoding below.
-    jchar chars[256];
-    if (l <= sizeof(chars) / sizeof(chars[0])) {
-        size_t i;
-        // Declare i outside of the loop as older compilers default to C89 where this is not allowed in the for.
-        for (i = 0; i < l; i++) {
-            chars[i] = (unsigned char) str[i];
-        }
-        return (*env)->NewString(env, chars, (jsize) l);
+    if (l <= TCN_SHORT_STRING_MAX) {
+        return tcn_new_short_string(env, str, l);
     }
 
     if ((*env)->EnsureLocalCapacity(env, 2) < 0) {
