@@ -39,6 +39,25 @@ static void throw_openssl_error(JNIEnv* env, const char* msg) {
     ERR_clear_error();
     tcn_Throw(env, "%s: %s", msg, err_buf);
 }
+
+// Creates a CRYPTO_BUFFER with the content of the given (non-empty) byte[]. The content is copied directly into the
+// CRYPTO_BUFFER, GetByteArrayElements(...) would hand out a temporary copy that we would then need to copy again.
+// Returns NULL and leaves an exception pending if this fails.
+static CRYPTO_BUFFER* new_crypto_buffer(JNIEnv* env, jbyteArray array, jsize len) {
+    uint8_t* data = NULL;
+    CRYPTO_BUFFER* buffer = CRYPTO_BUFFER_alloc(&data, len);
+    if (buffer == NULL) {
+        ERR_clear_error();
+        tcn_throwOutOfMemoryError(env, "CRYPTO_BUFFER_alloc failed");
+        return NULL;
+    }
+    (*env)->GetByteArrayRegion(env, array, 0, len, (jbyte*) data);
+    if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
+        CRYPTO_BUFFER_free(buffer);
+        return NULL;
+    }
+    return buffer;
+}
 #endif
 
 
@@ -107,16 +126,23 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setCertChain)(TCN_STDARGS, jlong cred, j
         return;
     }
 
-    // Extract CRYPTO_BUFFER pointers from stack
-    CRYPTO_BUFFER** cert_buffers = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * len);
-    TCN_CHECK_NULL(cert_buffers, certificateBuffers, /* void */);
+    // Extract CRYPTO_BUFFER pointers from stack. Chains are short, so use the stack for them and only fall back to
+    // the heap for unusually long ones.
+    CRYPTO_BUFFER* stack_buffers[16];
+    CRYPTO_BUFFER** cert_buffers = stack_buffers;
+    if ((size_t) len > sizeof(stack_buffers) / sizeof(stack_buffers[0])) {
+        cert_buffers = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * len);
+        TCN_CHECK_NULL(cert_buffers, certificateBuffers, /* void */);
+    }
 
     for (int i = 0; i < len; i++) {
         cert_buffers[i] = sk_CRYPTO_BUFFER_value(stack, i);
     }
 
     int result = SSL_CREDENTIAL_set1_cert_chain(c, cert_buffers, len);
-    OPENSSL_free(cert_buffers);
+    if (cert_buffers != stack_buffers) {
+        OPENSSL_free(cert_buffers);
+    }
 
     if (result == 0) {
         throw_openssl_error(e, "Failed to set certificate chain");
@@ -136,15 +162,10 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setOcspResponse)(TCN_STDARGS, jlong cred
     if (len <= 0) {
         return;
     }
-    jbyte* ocsp_data = (*e)->GetByteArrayElements(e, ocsp, NULL);
-    if (ocsp_data == NULL) {
+    CRYPTO_BUFFER* ocsp_buffer = new_crypto_buffer(e, ocsp, len);
+    if (ocsp_buffer == NULL) {
         return;
     }
-
-    CRYPTO_BUFFER* ocsp_buffer = CRYPTO_BUFFER_new((const uint8_t*)ocsp_data, len, NULL);
-    (*e)->ReleaseByteArrayElements(e, ocsp, ocsp_data, JNI_ABORT);
-
-    TCN_CHECK_NULL(ocsp_buffer, ocspBuffer, /* void */);
 
     int result = SSL_CREDENTIAL_set1_ocsp_response(c, ocsp_buffer);
     CRYPTO_BUFFER_free(ocsp_buffer);
@@ -168,32 +189,22 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setSigningAlgorithmPrefs)(TCN_STDARGS, j
         return;
     }
 
-    uint16_t* native_prefs = OPENSSL_malloc(sizeof(uint16_t) * len);
-    TCN_CHECK_NULL(native_prefs, signingAlgorithmPrefs, /* void */);
-
-    jint* prefs_data = (*e)->GetIntArrayElements(e, prefs, NULL);
-    if (prefs_data == NULL) {
-        OPENSSL_free(native_prefs);
+    // Signature algorithm ids are 16 bit values, this rejects anything else instead of silently truncating it into
+    // a different (but valid looking) algorithm.
+    size_t native_len = 0;
+    uint16_t buf[TCN_SIGNATURE_ALGORITHMS_STACK_LEN];
+    uint16_t* native_prefs = tcn_new_signature_algorithms(e, prefs, buf, TCN_SIGNATURE_ALGORITHMS_STACK_LEN,
+            &native_len);
+    if (native_prefs == NULL) {
+        // An exception is pending.
         return;
     }
 
-    // Signature algorithm ids are 16 bit values, so reject anything else instead of silently truncating it into
-    // a different (but valid looking) algorithm.
-    for (jsize i = 0; i < len; i++) {
-        if (prefs_data[i] < 0 || prefs_data[i] > 0xFFFF) {
-            (*e)->ReleaseIntArrayElements(e, prefs, prefs_data, JNI_ABORT);
-            OPENSSL_free(native_prefs);
-            tcn_ThrowIllegalArgumentException(e, "signing algorithm id out of range (must be 0..65535)");
-            return;
-        }
-        native_prefs[i] = (uint16_t)prefs_data[i];
+    int result = SSL_CREDENTIAL_set1_signing_algorithm_prefs(c, native_prefs, native_len);
+
+    if (native_prefs != buf) {
+        OPENSSL_free(native_prefs);
     }
-
-    int result = SSL_CREDENTIAL_set1_signing_algorithm_prefs(c, native_prefs, len);
-
-    // Clean up
-    (*e)->ReleaseIntArrayElements(e, prefs, prefs_data, JNI_ABORT);
-    OPENSSL_free(native_prefs);
 
     if (result == 0) {
         throw_openssl_error(e, "Failed to set signing algorithm preferences");
@@ -213,15 +224,10 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setCertificateProperties)(TCN_STDARGS, j
     if (len <= 0) {
         return;
     }
-    jbyte* props_data = (*e)->GetByteArrayElements(e, cert_props, NULL);
-    if (props_data == NULL) {
+    CRYPTO_BUFFER* props_buffer = new_crypto_buffer(e, cert_props, len);
+    if (props_buffer == NULL) {
         return;
     }
-
-    CRYPTO_BUFFER* props_buffer = CRYPTO_BUFFER_new((const uint8_t*)props_data, len, NULL);
-    (*e)->ReleaseByteArrayElements(e, cert_props, props_data, JNI_ABORT);
-
-    TCN_CHECK_NULL(props_buffer, certificatePropertiesBuffer, /* void */);
 
     int result = SSL_CREDENTIAL_set1_certificate_properties(c, props_buffer);
     CRYPTO_BUFFER_free(props_buffer);
@@ -244,15 +250,10 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setSignedCertTimestampList)(TCN_STDARGS,
     if (len <= 0) {
         return;
     }
-    jbyte* sct_data = (*e)->GetByteArrayElements(e, sct_list, NULL);
-    if (sct_data == NULL) {
+    CRYPTO_BUFFER* sct_buffer = new_crypto_buffer(e, sct_list, len);
+    if (sct_buffer == NULL) {
         return;
     }
-
-    CRYPTO_BUFFER* sct_buffer = CRYPTO_BUFFER_new((const uint8_t*)sct_data, len, NULL);
-    (*e)->ReleaseByteArrayElements(e, sct_list, sct_data, JNI_ABORT);
-
-    TCN_CHECK_NULL(sct_buffer, sctBuffer, /* void */);
 
     int result = SSL_CREDENTIAL_set1_signed_cert_timestamp_list(c, sct_buffer);
     CRYPTO_BUFFER_free(sct_buffer);
@@ -286,13 +287,25 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setTrustAnchorId)(TCN_STDARGS, jlong cre
     if (len <= 0) {
         return;
     }
-    jbyte* id_data = (*e)->GetByteArrayElements(e, id, NULL);
-    if (id_data == NULL) {
+    // Trust anchor IDs are short, so use the stack for them and only fall back to the heap for unusually long ones.
+    uint8_t stack_buf[256];
+    uint8_t* id_data = stack_buf;
+    if ((size_t) len > sizeof(stack_buf) && (id_data = OPENSSL_malloc(len)) == NULL) {
+        tcn_throwOutOfMemoryError(e, "OPENSSL_malloc failed");
+        return;
+    }
+    (*e)->GetByteArrayRegion(e, id, 0, len, (jbyte*) id_data);
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        if (id_data != stack_buf) {
+            OPENSSL_free(id_data);
+        }
         return;
     }
 
-    int result = SSL_CREDENTIAL_set1_trust_anchor_id(c, (const uint8_t*)id_data, len);
-    (*e)->ReleaseByteArrayElements(e, id, id_data, JNI_ABORT);
+    int result = SSL_CREDENTIAL_set1_trust_anchor_id(c, id_data, len);
+    if (id_data != stack_buf) {
+        OPENSSL_free(id_data);
+    }
 
     if (result == 0) {
         throw_openssl_error(e, "Failed to set trust anchor ID");
@@ -328,15 +341,10 @@ TCN_IMPLEMENT_CALL(void, SSLCredential, setDelegatedCredential)(TCN_STDARGS, jlo
     if (len <= 0) {
         return;
     }
-    jbyte* dc_data = (*e)->GetByteArrayElements(e, dc, NULL);
-    if (dc_data == NULL) {
+    CRYPTO_BUFFER* dc_buffer = new_crypto_buffer(e, dc, len);
+    if (dc_buffer == NULL) {
         return;
     }
-
-    CRYPTO_BUFFER* dc_buffer = CRYPTO_BUFFER_new((const uint8_t*)dc_data, len, NULL);
-    (*e)->ReleaseByteArrayElements(e, dc, dc_data, JNI_ABORT);
-
-    TCN_CHECK_NULL(dc_buffer, delegatedCredentialBuffer, /* void */);
 
     int result = SSL_CREDENTIAL_set1_delegated_credential(c, dc_buffer);
     CRYPTO_BUFFER_free(dc_buffer);
