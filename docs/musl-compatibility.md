@@ -101,7 +101,7 @@ Error relocating <lib>.so: __getauxval: symbol not found
 | `fopen64` | the statically linked SSL library: BoringSSL (`crypto/bio/file.cc`) and OpenSSL (`crypto/o_fopen.c`) define `_FILE_OFFSET_BITS=64`, so glibc maps `fopen` to `fopen64` | no — musl 1.2.4 (Alpine 3.19+) removed the LFS64 aliases |
 | `__isinf`, `__isnan` | old glibc's `isinf()`/`isnan()` macros; historically referenced by APR, which is no longer linked. Kept in case a statically linked SSL library built on such a glibc references them | no |
 | `__strdup` | glibc < 2.26 `strdup()` macro when optimizing — includes our own calls in `sslcontext.c` when built on CentOS 6 | no |
-| `__pthread_key_create` | historically APR, which is no longer linked | no — but it is imported **WEAK**, so it may stay unresolved harmlessly |
+| `__pthread_key_create` | libstdc++ / libgcc: GCC's `gthr-posix.h` references it to detect whether threads are in use | no — but it is imported **WEAK**, so it may stay unresolved harmlessly |
 
 ### Class C — Class B inside an ELF init constructor → **JVM crash, not an exception**
 
