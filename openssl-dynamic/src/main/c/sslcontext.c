@@ -60,7 +60,9 @@ static jmethodID sslPrivateKeyMethodDecryptTask_init;
 
 static const char* staticPackagePrefix = NULL;
 
-// Releases everything referenced by the tcn_ssl_ctxt_t, but not the tcn_ssl_ctxt_t itself.
+// Releases everything referenced by the tcn_ssl_ctxt_t, but not the tcn_ssl_ctxt_t itself and its lock: SSLs created
+// from it may still be alive and their callbacks then find the cleared fields. Both are freed by
+// tcn_ssl_ctxt_release(...) once the last reference is gone.
 static void ssl_context_cleanup(tcn_ssl_ctxt_t *c)
 {
     JNIEnv *e = NULL;
@@ -162,8 +164,8 @@ static void ssl_context_cleanup(tcn_ssl_ctxt_t *c)
         }
         c->alpn_proto_len = 0;
 
-        tcn_rwlock_destroy(&c->mutex);
-
+        // SSLs that are still alive may look up the ticket keys concurrently.
+        tcn_rwlock_wrlock(&c->mutex);
         if (c->ticket_keys != NULL) {
             // Wipe the keys before freeing them, OPENSSL_free(...) does not do this for us.
             OPENSSL_cleanse(c->ticket_keys, sizeof(tcn_ssl_ticket_key_t) * c->ticket_keys_len);
@@ -171,12 +173,26 @@ static void ssl_context_cleanup(tcn_ssl_ctxt_t *c)
             c->ticket_keys = NULL;
         }
         c->ticket_keys_len = 0;
+        tcn_rwlock_wrunlock(&c->mutex);
 
         if (c->password != NULL) {
             // Just use free(...) as we used strdup(...) to create the stored password.
             free(c->password);
             c->password = NULL;
         }
+    }
+}
+
+void tcn_ssl_ctxt_retain(tcn_ssl_ctxt_t *c)
+{
+    tcn_atomic_inc32(&c->refcnt);
+}
+
+void tcn_ssl_ctxt_release(tcn_ssl_ctxt_t *c)
+{
+    if (c != NULL && tcn_atomic_dec32(&c->refcnt) == 0) {
+        tcn_rwlock_destroy(&c->mutex);
+        free(c);
     }
 }
 
@@ -480,6 +496,8 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mod
         tcn_Throw(e, "Unable to create session ticket lock (error %d)", rv);
         goto cleanup;
     }
+    // The reference owned by the SSLContext, released by SSLContext.free(...).
+    c->refcnt = 1;
 
     tcn_SSL_CTX_set_app_state(c->ctx, c);
     return P2J(c);
@@ -498,7 +516,8 @@ TCN_IMPLEMENT_CALL(jint, SSLContext, free)(TCN_STDARGS, jlong ctx)
     TCN_CHECK_NULL(c, ctx, 0);
 
     ssl_context_cleanup(c);
-    free(c);
+    // The memory itself is only freed once all SSLs created from this context were freed as well.
+    tcn_ssl_ctxt_release(c);
     return 0;
 }
 

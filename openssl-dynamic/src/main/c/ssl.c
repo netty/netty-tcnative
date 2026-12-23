@@ -500,10 +500,15 @@ static void ssl_init_cleanup(void)
     /*
      * Try to kill the internals of the SSL library.
      */
-#if OPENSSL_VERSION_NUMBER >= 0x00907001 && !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_IS_AWSLC)
+#if OPENSSL_VERSION_NUMBER >= 0x00907001 && !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_IS_AWSLC) && \
+    (OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER))
     /* Corresponds to OPENSSL_load_builtin_modules():
      * XXX: borrowed from apps.h, but why not CONF_modules_free()
      * which also invokes CONF_modules_finish()?
+     *
+     * Not done for OpenSSL 1.1.0 and later: the configuration is process-wide and only loaded once, so unloading it
+     * when one copy of this library is unloaded would silently drop the openssl.cnf settings (e.g. system_default)
+     * for every other user of the same libssl. OpenSSL cleans this up itself when the process exits.
      */
     CONF_modules_unload(1);
 #endif
@@ -906,6 +911,8 @@ static tcn_ssl_state_t* new_ssl_state(tcn_ssl_ctxt_t* ctx) {
     }
     memset(state, 0, sizeof(tcn_ssl_state_t));
     state->ctx = ctx;
+    // Released by SSL.freeSSL(...), as the SSL may outlive SSLContext.free(...).
+    tcn_ssl_ctxt_retain(ctx);
 
      // Initially we will copy the configuration from the SSLContext.
     memcpy(&state->verify_config, &ctx->verify_config, sizeof(tcn_ssl_verify_config_t));
@@ -1114,9 +1121,16 @@ TCN_IMPLEMENT_CALL(void, SSL, freeSSL)(TCN_STDARGS,
 
     TCN_CHECK_NULL(ssl_, ssl, /* void */);
 
-    free_ssl_state(e, tcn_SSL_get_app_state(ssl_));
+    tcn_ssl_state_t *state = tcn_SSL_get_app_state(ssl_);
+    tcn_ssl_ctxt_t *c = state == NULL ? NULL : state->ctx;
+
+    free_ssl_state(e, state);
 
     SSL_free(ssl_);
+
+    // Only release the context once SSL_free(...) is done, as it may drop the last reference to the SSL_CTX whose
+    // callbacks point to the context.
+    tcn_ssl_ctxt_release(c);
 }
 
 TCN_IMPLEMENT_CALL(jlong, SSL, bioNewByteBuffer)(TCN_STDARGS,

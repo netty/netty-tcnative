@@ -35,6 +35,23 @@ AC_DEFUN([CUSTOM_M4_SETUP],
   dnl Check if the libs we link against are static
   TCN_CHECK_STATIC
 
+  dnl System libraries needed by our own code (pthreads) and by a statically linked OpenSSL / BoringSSL /
+  dnl LibreSSL / AWS-LC (dlopen, clock_gettime). These used to be pulled in via APR's link flags. On glibc
+  dnl older than 2.34 (2.17 for clock_gettime) they live in separate libraries, everywhere else nothing is added.
+  dnl They end up in LIBS, which libtool places after the SSL libraries on the link line as static linking needs.
+  dnl This must run before the OpenSSL flags are added to LDFLAGS: the checks link an executable, which fails if
+  dnl a shared libssl / libcrypto has a dependency the linker can't resolve, even though the library itself
+  dnl (linked with -shared) would link fine.
+  AC_SEARCH_LIBS([pthread_rwlock_init], [pthread], [], [AC_MSG_ERROR([pthread_rwlock_init could not be found])])
+  tcn_missing_static_ssl_deps=""
+  AC_SEARCH_LIBS([dlopen], [dl], [], [tcn_missing_static_ssl_deps="$tcn_missing_static_ssl_deps dlopen"])
+  AC_SEARCH_LIBS([clock_gettime], [rt], [], [tcn_missing_static_ssl_deps="$tcn_missing_static_ssl_deps clock_gettime"])
+  dnl A shared SSL library brings its own dependencies, so these are only required when linking it statically.
+  dnl Fail here rather than only when the library is loaded or the symbol is first used.
+  if test -n "$tcn_missing_static_ssl_deps" && test "x$with_static_libs" != "x" && test "x$with_static_libs" != "xno"; then
+    AC_MSG_ERROR([could not find$tcn_missing_static_ssl_deps, which the statically linked SSL library needs])
+  fi
+
   dnl Make sure OpenSSL is available in the system and set extra flags if we compile against a static version.
   if $use_openssl ; then
     TCN_CHECK_SSL_TOOLKIT
@@ -44,14 +61,6 @@ AC_DEFUN([CUSTOM_M4_SETUP],
   CFLAGS="$CFLAGS $TCN_OPENSSL_INC"
   CXXFLAGS="$CXXFLAGS $TCN_OPENSSL_INC"
   LDFLAGS="$LDFLAGS $TCN_OPENSSL_LIBS"
-
-  dnl System libraries needed by our own code (pthreads) and by a statically linked OpenSSL / BoringSSL /
-  dnl LibreSSL / AWS-LC (dlopen, clock_gettime). These used to be pulled in via APR's link flags. On glibc
-  dnl older than 2.34 (2.17 for clock_gettime) they live in separate libraries, everywhere else nothing is added.
-  dnl They end up in LIBS, which libtool places after the SSL libraries on the link line as static linking needs.
-  AC_SEARCH_LIBS([pthread_rwlock_init], [pthread], [], [AC_MSG_ERROR([pthread_rwlock_init could not be found])])
-  AC_SEARCH_LIBS([dlopen], [dl])
-  AC_SEARCH_LIBS([clock_gettime], [rt])
   AC_SUBST(CFLAGS)
   AC_SUBST(CXXFLAGS)
   AC_SUBST(LDFLAGS)

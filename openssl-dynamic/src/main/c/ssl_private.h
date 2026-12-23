@@ -408,6 +408,11 @@ struct tcn_ssl_ctxt_t {
     unsigned char            context_id[SHA_DIGEST_LENGTH];
 
     int                      use_tasks;
+
+    // One reference is owned by the SSLContext itself and released by SSLContext.free(...), and one by every SSL
+    // created from it, released by SSL.freeSSL(...). An SSL keeps its SSL_CTX, and so all callbacks that point back
+    // to this struct, alive after SSLContext.free(...), so the memory must only be freed with the last reference.
+    tcn_atomic_uint32_t      refcnt;
 };
 
 // Store the callback to run and also if it was consumed via SSL.getTask(...).
@@ -449,6 +454,8 @@ struct tcn_ssl_state_t {
  *  Additional Functions
  */
 void        tcn_init_app_state_idx(void);
+void        tcn_ssl_ctxt_retain(tcn_ssl_ctxt_t *);
+void        tcn_ssl_ctxt_release(tcn_ssl_ctxt_t *);
 // The app_data is used to store the tcn_ssl_ctxt_t pointer for the SSL instance.
 void       *tcn_SSL_get_app_state(const SSL *);
 void        tcn_SSL_set_app_state(SSL *, void *);

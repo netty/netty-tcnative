@@ -52,6 +52,7 @@ typedef CRITICAL_SECTION tcn_mutex_t;
 
 typedef volatile LONG tcn_atomic_uint32_t;
 #define tcn_atomic_inc32(p)     ((void) InterlockedIncrement(p))
+#define tcn_atomic_dec32(p)     ((uint32_t) InterlockedDecrement(p)) /* returns the new value */
 #define tcn_atomic_read32(p)    ((uint32_t) InterlockedCompareExchange((p), 0, 0))
 
 #else
@@ -72,9 +73,13 @@ typedef pthread_mutex_t tcn_mutex_t;
 #define tcn_mutex_lock(m)       ((void) pthread_mutex_lock(m))
 #define tcn_mutex_unlock(m)     ((void) pthread_mutex_unlock(m))
 
-/* The counters are statistics only, so relaxed ordering is enough. */
+/*
+ * Relaxed ordering is enough for statistics counters and for taking a reference. Dropping a reference
+ * needs acquire-release ordering so that all writes are visible to whoever frees the object.
+ */
 typedef uint32_t tcn_atomic_uint32_t;
 #define tcn_atomic_inc32(p)     ((void) __atomic_fetch_add((p), 1, __ATOMIC_RELAXED))
+#define tcn_atomic_dec32(p)     ((uint32_t) __atomic_sub_fetch((p), 1, __ATOMIC_ACQ_REL)) /* returns the new value */
 #define tcn_atomic_read32(p)    ((uint32_t) __atomic_load_n((p), __ATOMIC_RELAXED))
 
 #endif /* _WIN32 */
