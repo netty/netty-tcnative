@@ -90,7 +90,7 @@
     <msvcSslIncludeDirs>${boringsslSourceDir}/include</msvcSslIncludeDirs>
     <msvcSslLibDirs>${boringsslHome}</msvcSslLibDirs>
     <msvcSslLibs>ssl.lib;crypto.lib</msvcSslLibs>
-    <cflags>-Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3</cflags>
+    <cflags>-Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3 -DNDEBUG</cflags>
     <cppflags>-DHAVE_OPENSSL -I${boringsslSourceDir}/include</cppflags>
     <ldflags>-L${boringsslHome} -lssl -lcrypto</ldflags>
     <skipJapicmp>true</skipJapicmp>
@@ -411,7 +411,7 @@
                     <configureArg>--with-apr=${aprHome}</configureArg>
                     <configureArg>--with-static-libs</configureArg>
                     <configureArg>--libdir=${project.build.directory}/native-build/target/lib</configureArg>
-                    <configureArg>CFLAGS=-O3 -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value</configureArg>
+                    <configureArg>CFLAGS=-O3 -DNDEBUG -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value</configureArg>
                     <configureArg>CPPFLAGS=-DHAVE_OPENSSL -I${boringsslCheckoutDir}/include</configureArg>
                     <configureArg>LDFLAGS=-L${boringsslBuildDir} -lssl -lcrypto -ldecrepit -l:libstdc++.a -l:libgcc.a -l:libgcc_eh.a</configureArg>
                   </configureArgs>
@@ -539,9 +539,9 @@
                           <equals arg1="${os.detected.name}" arg2="windows" />
                           <then>
                             <property name="cmakeAsmFlags" value="" />
-                            <property name="cmakeCFlags" value="/DNDEBUG" />
+                            <property name="cmakeCFlags" value="/O2 /Ob2 /DNDEBUG" />
                             <!-- Disable one warning to be able to build on windows -->
-                            <property name="cmakeCxxFlags" value="/wd4091 /DNDEBUG" />
+                            <property name="cmakeCxxFlags" value="/wd4091 /O2 /Ob2 /DNDEBUG" />
                           </then>
                           <elseif>
                             <equals arg1="${os.detected.name}" arg2="linux" />
@@ -939,9 +939,9 @@
                           <equals arg1="${os.detected.name}" arg2="windows" />
                           <then>
                             <property name="cmakeAsmFlags" value="" />
-                            <property name="cmakeCFlags" value="/DNDEBUG" />
+                            <property name="cmakeCFlags" value="/O2 /Ob2 /DNDEBUG" />
                             <!-- Disable one warning to be able to build on windows -->
-                            <property name="cmakeCxxFlags" value="/wd4091 /DNDEBUG" />
+                            <property name="cmakeCxxFlags" value="/wd4091 /O2 /Ob2 /DNDEBUG" />
                           </then>
                           <elseif>
                             <equals arg1="${os.detected.name}" arg2="linux" />
@@ -1120,7 +1120,7 @@
                     <configureArg>--with-apr=${aprHome}</configureArg>
                     <configureArg>--with-static-libs</configureArg>
                     <configureArg>--libdir=${project.build.directory}/native-build/target/lib</configureArg>
-                    <configureArg>CFLAGS=-O3 -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value</configureArg>
+                    <configureArg>CFLAGS=-O3 -DNDEBUG -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value</configureArg>
                     <configureArg>CPPFLAGS=-DHAVE_OPENSSL -I${boringsslSourceDir}/include</configureArg>
                     <!-- Keep in sync with the boringssl-static-default profile: the two Linux
                          profiles duplicate the whole native build, so a change to one does not apply
@@ -1331,7 +1331,7 @@
         <cmakeAsmFlags>-Wa,--noexecstack -target ${target}</cmakeAsmFlags>
         <cmakeCFlags>-O3 -fno-omit-frame-pointer -target ${target} -DNDEBUG</cmakeCFlags>
         <cmakeCxxFlags>-O3 -fno-omit-frame-pointer -target ${target} -Wno-error=range-loop-analysis -DNDEBUG</cmakeCxxFlags>
-        <cflags>-target ${target} -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3</cflags>
+        <cflags>-target ${target} -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3 -DNDEBUG</cflags>
         <cppflags>-target ${target} -DHAVE_OPENSSL -I${boringsslSourceDir}/include</cppflags>
         <ldflags>-arch arm64 -L${boringsslHome}/ssl -L${boringsslHome}/crypto -lssl -lcrypto</ldflags>
         <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
@@ -1579,7 +1579,7 @@
         <cmakeAsmFlags>-Wa,--noexecstack -target ${target}</cmakeAsmFlags>
         <cmakeCFlags>-O3 -fno-omit-frame-pointer -target ${target} -DNDEBUG</cmakeCFlags>
         <cmakeCxxFlags>-O3 -fno-omit-frame-pointer -target ${target} -Wno-error=range-loop-analysis -DNDEBUG</cmakeCxxFlags>
-        <cflags>-target ${target} -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3</cflags>
+        <cflags>-target ${target} -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3 -DNDEBUG</cflags>
         <cppflags>-target ${target} -DHAVE_OPENSSL -I${boringsslSourceDir}/include</cppflags>
         <ldflags>-arch x86_64 -L${boringsslHome} -lssl -lcrypto</ldflags>
         <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
