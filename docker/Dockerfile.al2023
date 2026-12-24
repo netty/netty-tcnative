@@ -10,7 +10,6 @@ ENV AWS_LC_COMMIT $aws_lc_commit
 
 # install dependencies
 RUN dnf install -y \
- apr-devel \
  autoconf \
  automake \
  bzip2 \

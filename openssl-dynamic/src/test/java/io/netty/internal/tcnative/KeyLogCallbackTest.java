@@ -239,6 +239,42 @@ public class KeyLogCallbackTest extends AbstractNativeTest {
         }
     }
 
+    @Test
+    public void testSSLOutlivesContext() throws Exception {
+        assumeTrue(isKeyLogSupported());
+        long serverCtx = newServerContext();
+        long clientCtx = newClientContext();
+        long otherCtx = 0;
+        try {
+            RecordingKeyLogCallback serverCallback = new RecordingKeyLogCallback();
+            assertTrue(SSLContext.setKeyLogCallback(serverCtx, serverCallback));
+            long client = SSL.newSSL(clientCtx, false);
+            long server = SSL.newSSL(serverCtx, true);
+
+            // The SSL keeps using the context after it was freed, which clears the callback.
+            SSLContext.free(serverCtx);
+            serverCtx = 0;
+
+            // If the memory of the freed context were released while the SSL still uses it, this context would most
+            // likely be allocated in its place and its callback called for the handshake below (or the JVM crash).
+            RecordingKeyLogCallback otherCallback = new RecordingKeyLogCallback();
+            otherCtx = newServerContext();
+            assertTrue(SSLContext.setKeyLogCallback(otherCtx, otherCallback));
+
+            handshakeSSLs(client, server);
+            assertTrue(serverCallback.lines.isEmpty(), "Unexpected lines: " + serverCallback.lines);
+            assertTrue(otherCallback.lines.isEmpty(), "Unexpected lines: " + otherCallback.lines);
+        } finally {
+            SSLContext.free(clientCtx);
+            if (serverCtx != 0) {
+                SSLContext.free(serverCtx);
+            }
+            if (otherCtx != 0) {
+                SSLContext.free(otherCtx);
+            }
+        }
+    }
+
     private static void assertLines(RecordingKeyLogCallback callback, long ssl, String... expectedLabels) {
         Set<String> labels = new HashSet<>();
         for (int i = 0; i < callback.lines.size(); i++) {
@@ -276,8 +312,13 @@ public class KeyLogCallbackTest extends AbstractNativeTest {
      * Runs a handshake between a client and a server in memory.
      */
     private static Handshake handshake(long clientCtx, long serverCtx) throws Exception {
-        long client = SSL.newSSL(clientCtx, false);
-        long server = SSL.newSSL(serverCtx, true);
+        return handshakeSSLs(SSL.newSSL(clientCtx, false), SSL.newSSL(serverCtx, true));
+    }
+
+    /**
+     * Runs a handshake between the given client and server {@code SSL} in memory and frees both.
+     */
+    private static Handshake handshakeSSLs(long client, long server) throws Exception {
         try {
             long clientBio = SSL.bioNewByteBuffer(client, BUFFER_SIZE);
             long serverBio = SSL.bioNewByteBuffer(server, BUFFER_SIZE);
