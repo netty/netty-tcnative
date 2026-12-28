@@ -2371,6 +2371,12 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
 
     TCN_CHECK_NULL(cchain, chain, /* void */);
 
+    if (numCerts <= 0) {
+        // Nothing was put on the OpenSSL error queue in this case, so don't use ERR_get_error() for the message.
+        tcn_Throw(e, "Error setting certificate (no certificate in chain)");
+        return;
+    }
+
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     if (numCerts > (int) (sizeof(stackCerts) / sizeof(stackCerts[0])) &&
             (certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts)) == NULL) {
@@ -2381,25 +2387,28 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
     for (i = 0; i < numCerts; i++) {
         certs[i] = sk_CRYPTO_BUFFER_value(cchain, i);
     }
-#endif
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-    if (numCerts <= 0 || SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
-#else
-    // SSL_use_certificate will increment the reference count of the cert.
-    if (numCerts <= 0 || SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
-#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-
+    if (SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
         ERR_clear_error();
         tcn_Throw(e, "Error setting certificate (%s)", err);
+        // No return here, certs must be freed in any case and nothing else is done after that.
     }
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     if (certs != stackCerts) {
         OPENSSL_free(certs);
     }
 #else
+    // SSL_use_certificate will increment the reference count of the cert.
+    if (SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
+        ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
+        tcn_Throw(e, "Error setting certificate (%s)", err);
+        // Return now as otherwise we would continue and might call tcn_Throw(...) again while an exception is
+        // already pending.
+        return;
+    }
+
     if (pkey != NULL) {
         // SSL_use_PrivateKey will increment the reference count of the key.
         if (SSL_use_PrivateKey(ssl_, pkey) <= 0) {
@@ -2710,20 +2719,32 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
 #elif defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     // Using a different API in BoringSSL
     // https://boringssl.googlesource.com/boringssl/+/ba16a1e405c617f4179bd780ad15522fb25b0a65%5E%21/
-    int i;
-    int num_known_sigalgs = 0;
+    size_t i;
+    jsize num_known_sigalgs = 0;
+    jsize idx = 0;
     jobjectArray array = NULL;
     jstring algString = NULL;
     const char *alg = NULL;
-    const char** algs = NULL;
     const uint16_t *peer_sigalgs = NULL;
     size_t num_peer_sigalgs = SSL_get0_peer_verify_algorithms(ssl_, &peer_sigalgs);
 
-    if (num_peer_sigalgs <= 0) {
+    if (num_peer_sigalgs == 0) {
         return NULL;
     }
 
-    if ((algs = OPENSSL_malloc(sizeof(char*) * num_peer_sigalgs)) == NULL) {
+    // The names are static strings, so there is no need to copy them somewhere: count the known ones first and
+    // look them up again while filling the array.
+    for (i = 0; i < num_peer_sigalgs; i++) {
+        if (SSL_get_signature_algorithm_name(peer_sigalgs[i], false) != NULL) {
+            num_known_sigalgs++;
+        }
+    }
+
+    if (num_known_sigalgs == 0) {
+        return NULL;
+    }
+
+    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
         return NULL;
     }
 
@@ -2733,30 +2754,14 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
             continue;
         }
 
-        algs[num_known_sigalgs++] = alg;
-    }
-
-    if (num_known_sigalgs == 0) {
-        goto complete;
-    }
-
-    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
-        goto complete;
-    }
-
-    for (i = 0; i < num_known_sigalgs; i++) {
-        if ((algString = (*e)->NewStringUTF(e, algs[i])) == NULL) {
+        if ((algString = (*e)->NewStringUTF(e, alg)) == NULL) {
             // something is wrong we should better bail out.
-            array = NULL;
-            goto complete;
+            return NULL;
         }
 
-        (*e)->SetObjectArrayElement(e, array, i, algString);
+        (*e)->SetObjectArrayElement(e, array, idx++, algString);
         (*e)->DeleteLocalRef(e, algString);
     }
-
-complete:
-    OPENSSL_free(algs);
     return array;
 #else
 
