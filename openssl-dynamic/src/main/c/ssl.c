@@ -1920,8 +1920,11 @@ TCN_IMPLEMENT_CALL(jbyteArray, SSL, getMasterKey)(TCN_STDARGS, jlong ssl)
         return NULL;
     }
 
-    // The secret has a small fixed maximum size, so there is no need for a heap allocation.
-    unsigned char key[SSL_MAX_MASTER_KEY_LENGTH];
+    // The secret has a small fixed maximum size, so there is no need for a heap allocation. 512 matches
+    // TLS13_MAX_RESUMPTION_PSK_LENGTH, the largest SSL_SESSION::master_key in OpenSSL (SSL_MAX_MASTER_KEY_LENGTH is
+    // only 48, but OpenSSL accepts longer keys, e.g. an external TLS1.3 PSK). SSL_SESSION_get_master_key(...) silently
+    // truncates to the buffer size, so don't make this smaller.
+    unsigned char key[512];
     size_t bytesMoved = SSL_SESSION_get_master_key(session, key, sizeof(key));
 
     jbyteArray jKey = (*e)->NewByteArray(e, (jsize) bytesMoved);
@@ -2035,11 +2038,12 @@ TCN_IMPLEMENT_CALL(void, SSL, setHostNameValidation)(TCN_STDARGS, jlong ssl, jin
     char hostnameBuf[256];
     const char *hostname = NULL;
     if (hostnameLen < (jsize) sizeof(hostnameBuf)) {
-        // GetStringUTFRegion(...) also writes a terminating NUL, so there needs to be space for it.
+        // Leave space for a terminating NUL, the JNI spec does not guarantee that GetStringUTFRegion(...) writes it.
         (*e)->GetStringUTFRegion(e, hostnameString, 0, (*e)->GetStringLength(e, hostnameString), hostnameBuf);
         if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
             return;
         }
+        hostnameBuf[hostnameLen] = '\0';
         hostname = hostnameBuf;
     } else if ((hostname = (*e)->GetStringUTFChars(e, hostnameString, JNI_FALSE)) == NULL) {
         return;
