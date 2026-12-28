@@ -454,9 +454,17 @@ TCN_IMPLEMENT_CALL(jlong, SSLContext, make)(TCN_STDARGS, jint protocol, jint mod
     SSL_CTX_set_session_cache_mode(c->ctx, SSL_SESS_CACHE_OFF);
     /* Longer session timeout */
     SSL_CTX_set_timeout(c->ctx, 14400);
-    EVP_Digest((const unsigned char *)SSL_DEFAULT_VHOST_NAME,
-               (unsigned long)((sizeof SSL_DEFAULT_VHOST_NAME) - 1),
-               &(c->context_id[0]), NULL, EVP_sha1(), NULL);
+    if (EVP_Digest((const unsigned char *)SSL_DEFAULT_VHOST_NAME,
+                   (unsigned long)((sizeof SSL_DEFAULT_VHOST_NAME) - 1),
+                   &(c->context_id[0]), NULL, EVP_sha1(), NULL) != 1 ||
+            SSL_CTX_set_session_id_context(c->ctx, c->context_id,
+                                           (unsigned int) sizeof(c->context_id)) != 1) {
+        char err[ERR_LEN];
+        ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
+        tcn_Throw(e, "Unable to set the default session id context (%s)", err);
+        goto cleanup;
+    }
     if (mode) {
 #if defined(HAVE_ECC) && (OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER))
         /* Set default (nistp256) elliptic curve for ephemeral ECDH keys */
@@ -533,9 +541,16 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setContextId)(TCN_STDARGS, jlong ctx,
 
     TCN_ALLOC_CSTRING(id);
     if (J2S(id)) {
-        EVP_Digest((const unsigned char *)J2S(id),
-                   (unsigned long)strlen(J2S(id)),
-                   &(c->context_id[0]), NULL, EVP_sha1(), NULL);
+        if (EVP_Digest((const unsigned char *)J2S(id),
+                       (unsigned long)strlen(J2S(id)),
+                       &(c->context_id[0]), NULL, EVP_sha1(), NULL) != 1 ||
+                SSL_CTX_set_session_id_context(c->ctx, c->context_id,
+                                               (unsigned int) sizeof(c->context_id)) != 1) {
+            char err[ERR_LEN];
+            ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+            ERR_clear_error();
+            tcn_Throw(e, "Unable to set the session id context (%s)", err);
+        }
     }
     TCN_FREE_CSTRING(id);
 }
