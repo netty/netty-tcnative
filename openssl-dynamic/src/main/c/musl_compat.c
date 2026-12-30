@@ -22,12 +22,12 @@
  * 6/7 -- so there must be no `#ifndef __GLIBC__` guard here or the definitions would be
  * compiled out of exactly the artifacts that need them. `weak` is what keeps them from
  * colliding with glibc's own definitions at link time; the linker satisfies references
- * from libgcc.a / APR with these definitions instead of leaving them undefined, which is
- * what removes the runtime failure.
+ * from libgcc.a / the SSL library / our own code with these definitions instead of leaving
+ * them undefined, which is what removes the runtime failure.
  *
  * `visibility("default")` is required because the build uses -fvisibility=hidden
  * (see native-package/configure.ac). Hidden would be enough for the fully static
- * boringssl-static build, but openssl-dynamic links libapr/libcrypto dynamically and
+ * boringssl-static build, but openssl-dynamic links libssl/libcrypto dynamically and
  * those resolve at runtime.
  *
  * The one that is genuinely load-fatal is __getauxval: libgcc's AArch64 outline-atomics
@@ -41,8 +41,7 @@
 
 #ifdef __linux__
 
-/* Guarded: the build already passes -D_LARGEFILE64_SOURCE (native-package/m4/custom.m4),
- * and redefining it is an error under -Werror. */
+/* Guarded: redefining a feature macro the build may pass is an error under -Werror. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -134,6 +133,8 @@ TCN_MUSL_COMPAT unsigned long __getauxval(unsigned long type) {
 }
 
 /*
+ * Referenced by the statically linked SSL library: both BoringSSL (crypto/bio/file.cc) and
+ * OpenSSL (crypto/o_fopen.c) define _FILE_OFFSET_BITS=64, which makes glibc map fopen to fopen64.
  * musl 1.2.4 (Alpine 3.19+) removed the LFS64 aliases; off_t is unconditionally 64-bit
  * there, so forwarding to fopen is exact rather than a narrowing.
  */
@@ -141,7 +142,12 @@ TCN_MUSL_COMPAT FILE *fopen64(const char *path, const char *mode) {
     return fopen(path, mode);
 }
 
-/* glibc-internal math aliases emitted via APR's configure-era headers. */
+/*
+ * glibc-internal math aliases: old glibc (e.g. 2.12) implements the isinf() / isnan() macros by
+ * calling these. They were historically referenced by APR, which is no longer linked. They are
+ * kept as statically linked SSL libraries built on such a glibc may still reference them, and an
+ * unused weak definition is harmless.
+ */
 TCN_MUSL_COMPAT int __isinf(double value) {
     /* Not isinf(): old glibc (e.g. 2.12) defines it as a macro that calls __isinf, i.e. this
      * function, which GCC then compiles to an endless self-jump. Not (isinf)(): musl has no
@@ -154,7 +160,11 @@ TCN_MUSL_COMPAT int __isnan(double value) {
     return __builtin_isnan(value);
 }
 
-/* glibc-internal alias APR links against directly. */
+/*
+ * glibc-internal alias: glibc < 2.26 defines strdup(s) as a macro calling __strdup when optimizing,
+ * so every strdup(...) call compiled on the CentOS 6 release image (including our own in
+ * sslcontext.c) references it.
+ */
 TCN_MUSL_COMPAT char *__strdup(const char *str) {
     /* The parentheses suppress old glibc's (< 2.26, e.g. 2.12) `#define strdup(s) __strdup (s)`,
      * which would otherwise make this function call itself (compiled to an endless self-jump,

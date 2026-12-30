@@ -98,10 +98,10 @@ Error relocating <lib>.so: __getauxval: symbol not found
 | symbol | comes from | musl has it? |
 |---|---|---|
 | `__getauxval` | libgcc AArch64 outline-atomics probe | no (only `getauxval`) |
-| `fopen64` | APR built with `-D_LARGEFILE64_SOURCE` | no — musl 1.2.4 (Alpine 3.19+) removed the LFS64 aliases |
-| `__isinf`, `__isnan` | APR-era glibc math aliases | no |
-| `__strdup` | APR | no |
-| `__pthread_key_create` | APR | no — but it is imported **WEAK**, so it may stay unresolved harmlessly |
+| `fopen64` | the statically linked SSL library: BoringSSL (`crypto/bio/file.cc`) and OpenSSL (`crypto/o_fopen.c`) define `_FILE_OFFSET_BITS=64`, so glibc maps `fopen` to `fopen64` | no — musl 1.2.4 (Alpine 3.19+) removed the LFS64 aliases |
+| `__isinf`, `__isnan` | old glibc's `isinf()`/`isnan()` macros; historically referenced by APR, which is no longer linked. Kept in case a statically linked SSL library built on such a glibc references them | no |
+| `__strdup` | glibc < 2.26 `strdup()` macro when optimizing — includes our own calls in `sslcontext.c` when built on CentOS 6 | no |
+| `__pthread_key_create` | libstdc++ / libgcc: GCC's `gthr-posix.h` references it to detect whether threads are in use | no — but it is imported **WEAK**, so it may stay unresolved harmlessly |
 
 ### Class C — Class B inside an ELF init constructor → **JVM crash, not an exception**
 
@@ -254,11 +254,11 @@ is arch-agnostic and edits the aarch64 object correctly from there (verified), w
   prevents collision with glibc's own definitions at link time.
 - Mark every definition `__attribute__((weak, visibility("default")))`. The build uses
   `-fvisibility=hidden` (`native-package/configure.ac`), and `openssl-dynamic` resolves
-  against `libapr`/`libcrypto` at runtime, so hidden is not sufficient there.
+  against `libssl`/`libcrypto` at runtime, so hidden is not sufficient there.
   `-Wl,--exclude-libs,ALL` (`m4/tcnative.m4`) only hides symbols coming *out of static
   archives*, so our own stay exported.
-- The build uses `-Werror -Wunused`. Guard feature macros with `#ifndef` — the build already
-  passes `-D_LARGEFILE64_SOURCE` (`m4/custom.m4`) and redefining it is an error.
+- The build uses `-Werror -Wunused`. Guard feature macros with `#ifndef` — redefining one the
+  build passes on the command line is an error.
 - Implement each fallback in terms of the portable name (`__getauxval` → `getauxval`,
   `fopen64` → `fopen`, `__strdup` → `strdup`, …), which exists on both libcs.
 
@@ -277,7 +277,7 @@ Only the Windows `vs2010.vcxproj.static.template` has an explicit source list.
 | `-ftls-model=initial-exec` to avoid `__tls_get_addr` | unsafe in a `dlopen`'d library — can fail at load once the static TLS block is exhausted. Strip the `DT_NEEDED` instead. |
 | a `linux-x86_64-musl` classifier | unnecessary; the goal is one binary. It would also need runtime libc detection, which netty tried (`#11722`) and reverted 3 days later (`#11738`) because `/proc/self/maps` false-positives when gcompat is present. |
 | relying on `gcompat` | does not help at all on aarch64 for ≥2.0.73 (still SIGSEGV), because nothing pulls `libgcompat.so.0` in. See §1. |
-| removing `-D_LARGEFILE64_SOURCE` (`m4/custom.m4`) to kill `fopen64` | this *is* the root cause and would be the cleaner fix, but it changes APR's build configuration — needs its own evaluation. Not done. |
+| removing `-D_LARGEFILE64_SOURCE` to kill `fopen64` | the build no longer passes it, but it was never the cause: `_LARGEFILE64_SOURCE` only exposes the `*64` declarations and renames nothing. `fopen64` comes from the SSL library's own `_FILE_OFFSET_BITS=64`, so the fallback stays. |
 
 ### Linking the unwinder statically, and why the spelling matters
 
@@ -329,15 +329,14 @@ on the grounds that "nothing references it" — with static libgcc, something do
 
 ## 7. Build-system traps
 
-The APR and BoringSSL steps guard on **directory existence**, not validity or architecture:
+The BoringSSL steps guard on **directory existence**, not validity or architecture:
 
 ```
-[echo] APR was already build, skipping the build step.
 [echo] BoringSSL was already build, skipping the build step.
 ```
 
-- A run that fails partway leaves an empty `target/apr`; every later run then skips building
-  APR and fails far downstream with `configure: error: the --with-apr parameter is incorrect`.
+- A run that fails partway can leave an incomplete `target/boringssl-main` that every later run
+  then skips building.
 - Worse, building a **second architecture in the same tree** silently produces a wrong
   artifact: reusing an aarch64 `target/boringssl-main` for an x86_64 build leaves
   `libssl.a`/`libcrypto.a` as aarch64 archives, the linker skips them as incompatible and

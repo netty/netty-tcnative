@@ -138,7 +138,7 @@ public final class SSL {
      *
      * @param engine Support for external a Crypto Device ("engine"),
      *                usually a hardware accelerator card for crypto operations.
-     * @return APR status code
+     * @return {@code 0} on success
      */
     static native int initialize(String engine);
 

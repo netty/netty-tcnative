@@ -16,18 +16,9 @@ dnl ---------------------------------------------------------------------------
 
 AC_DEFUN([CUSTOM_M4_SETUP],
 [
-  dnl These macros were copied from tomcat-native/jni/native/build/
-  sinclude(m4/apr_common.m4)
-  sinclude(m4/find_apr.m4)
-
   dnl This macro was copied from tomcat-native/jni/native/build with slight modifications
   dnl - Fix autoconf warnings
-  dnl - Make TCN_FIND_APR try the system's APR installation
   sinclude(m4/tcnative.m4)
-
-  dnl Make sure Apache Portable Runtime is available in the system.
-  APR_PARSE_ARGUMENTS
-  TCN_FIND_APR
 
   dnl Enable OpenSSL OCSP verification support.
   AC_ARG_ENABLE(ocsp,
@@ -35,7 +26,7 @@ AC_DEFUN([CUSTOM_M4_SETUP],
   [
     case "${enableval}" in
       yes)
-         APR_ADDTO(CFLAGS, [-DHAVE_OPENSSL_OCSP])
+         CFLAGS="$CFLAGS -DHAVE_OPENSSL_OCSP"
          AC_MSG_RESULT([Enabling OCSP verification support...])
          ;;
     esac
@@ -44,15 +35,32 @@ AC_DEFUN([CUSTOM_M4_SETUP],
   dnl Check if the libs we link against are static
   TCN_CHECK_STATIC
 
+  dnl System libraries needed by our own code (pthreads) and by a statically linked OpenSSL / BoringSSL /
+  dnl LibreSSL / AWS-LC (dlopen, clock_gettime). These used to be pulled in via APR's link flags. On glibc
+  dnl older than 2.34 (2.17 for clock_gettime) they live in separate libraries, everywhere else nothing is added.
+  dnl They end up in LIBS, which libtool places after the SSL libraries on the link line as static linking needs.
+  dnl This must run before the OpenSSL flags are added to LDFLAGS: the checks link an executable, which fails if
+  dnl a shared libssl / libcrypto has a dependency the linker can't resolve, even though the library itself
+  dnl (linked with -shared) would link fine.
+  AC_SEARCH_LIBS([pthread_rwlock_init], [pthread], [], [AC_MSG_ERROR([pthread_rwlock_init could not be found])])
+  tcn_missing_static_ssl_deps=""
+  AC_SEARCH_LIBS([dlopen], [dl], [], [tcn_missing_static_ssl_deps="$tcn_missing_static_ssl_deps dlopen"])
+  AC_SEARCH_LIBS([clock_gettime], [rt], [], [tcn_missing_static_ssl_deps="$tcn_missing_static_ssl_deps clock_gettime"])
+  dnl A shared SSL library brings its own dependencies, so these are only required when linking it statically.
+  dnl Fail here rather than only when the library is loaded or the symbol is first used.
+  if test -n "$tcn_missing_static_ssl_deps" && test "x$with_static_libs" != "x" && test "x$with_static_libs" != "xno"; then
+    AC_MSG_ERROR([could not find$tcn_missing_static_ssl_deps, which the statically linked SSL library needs])
+  fi
+
   dnl Make sure OpenSSL is available in the system and set extra flags if we compile against a static version.
   if $use_openssl ; then
     TCN_CHECK_SSL_TOOLKIT
   fi
 
-  dnl Update the compiler/linker flags to add APR and OpenSSL to the build path.
-  CFLAGS="$CFLAGS $TCN_OPENSSL_INC $APR_INCLUDES -D_LARGEFILE64_SOURCE"
-  CXXFLAGS="$CXXFLAGS $TCN_OPENSSL_INC $APR_INCLUDES"
-  LDFLAGS="$LDFLAGS $TCN_OPENSSL_LIBS $APR_LIBS"
+  dnl Update the compiler/linker flags to add OpenSSL to the build path.
+  CFLAGS="$CFLAGS $TCN_OPENSSL_INC"
+  CXXFLAGS="$CXXFLAGS $TCN_OPENSSL_INC"
+  LDFLAGS="$LDFLAGS $TCN_OPENSSL_LIBS"
   AC_SUBST(CFLAGS)
   AC_SUBST(CXXFLAGS)
   AC_SUBST(LDFLAGS)
