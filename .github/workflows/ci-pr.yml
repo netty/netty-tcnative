@@ -202,15 +202,7 @@ jobs:
           restore-keys: |
             cache-maven-macos-${{ matrix.os }}-
 
-      # brew bundle was taking up to 40 minutes on the runners. Skip the work that is not needed for
-      # a throw-away CI machine: updating brew itself, upgrading already installed dependents of the
-      # formulae we install and cleaning up old versions afterwards.
       - name: Install tools via brew
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-          HOMEBREW_NO_ENV_HINTS: 1
         run: brew bundle
 
       - name: Build project
