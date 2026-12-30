@@ -3083,12 +3083,15 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setVerifyAlgorithmPrefs0)(TCN_STDARGS, 
     }
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     size_t len = 0;
-    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, &len);
+    uint16_t buf[TCN_SIGNATURE_ALGORITHMS_STACK_LEN];
+    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, buf, TCN_SIGNATURE_ALGORITHMS_STACK_LEN, &len);
     if (algs == NULL) {
         return JNI_FALSE;
     }
     int ret = SSL_CTX_set_verify_algorithm_prefs(c->ctx, algs, len);
-    OPENSSL_free(algs);
+    if (algs != buf) {
+        OPENSSL_free(algs);
+    }
     return ret == 1 ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
