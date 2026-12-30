@@ -696,6 +696,13 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setNumTickets)(TCN_STDARGS, jlong ctx, 
 
     TCN_CHECK_NULL(c, ctx, JNI_FALSE);
 
+    // The number is converted to a size_t, so a negative value would end up as SIZE_MAX. OpenSSL does not cap it and
+    // would then keep sending NewSessionTicket messages after every full TLSv1.3 handshake.
+    if (num < 0) {
+        tcn_ThrowIllegalArgumentException(e, "tickets out of range");
+        return JNI_FALSE;
+    }
+
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     // Not supported by BoringSSL or AWS-LC
     return JNI_FALSE;
@@ -1107,6 +1114,7 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setNpnProtos0)(TCN_STDARGS, jlong ctx, jbyt
         old_next_proto_data = c->next_proto_data;
         c->next_proto_data = next_proto_data;
         c->next_proto_len = next_proto_len;
+        c->next_selector_failure_behavior = selectorFailureBehavior;
         OPENSSL_free(old_next_proto_data);
 
         // depending on if it's client mode or not we need to call different functions.
@@ -1146,6 +1154,7 @@ TCN_IMPLEMENT_CALL(void, SSLContext, setAlpnProtos0)(TCN_STDARGS, jlong ctx, jby
             old_alpn_proto_data = c->alpn_proto_data;
             c->alpn_proto_data = alpn_proto_data;
             c->alpn_proto_len = alpn_proto_len;
+            c->alpn_selector_failure_behavior = selectorFailureBehavior;
             OPENSSL_free(old_alpn_proto_data);
 
 
@@ -2911,23 +2920,24 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setSessionIdContext)(TCN_STDARGS, jlong
     TCN_CHECK_NULL(c, ctx, JNI_FALSE);
     TCN_CHECK_NULL(sidCtx, sidCtx, JNI_FALSE);
 
-    int len = (*e)->GetArrayLength(e, sidCtx);
-    unsigned char *buf = NULL;
-    int res;
+    jsize len = (*e)->GetArrayLength(e, sidCtx);
+    // The session id context is copied into the SSL_CTX and is limited to SSL_MAX_SID_CTX_LENGTH bytes, so a stack
+    // buffer is enough. This also avoids OPENSSL_malloc(0), which returns NULL on newer OpenSSL versions and so made an
+    // empty context fail.
+    unsigned char buf[SSL_MAX_SID_CTX_LENGTH];
 
-    if ((buf = OPENSSL_malloc(len)) == NULL) {
+    if (len < 0 || len > SSL_MAX_SID_CTX_LENGTH) {
         return JNI_FALSE;
     }
 
-    (*e)->GetByteArrayRegion(e, sidCtx, 0, len, (jbyte*) buf);
-
-    res = SSL_CTX_set_session_id_context(c->ctx, buf, len);
-    OPENSSL_free(buf);
-
-    if (res == 1) {
-        return JNI_TRUE;
+    if (len > 0) {
+        (*e)->GetByteArrayRegion(e, sidCtx, 0, len, (jbyte*) buf);
+        if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+            return JNI_FALSE;
+        }
     }
-    return JNI_FALSE;
+
+    return SSL_CTX_set_session_id_context(c->ctx, buf, (unsigned int) len) == 1 ? JNI_TRUE : JNI_FALSE;
 }
 
 TCN_IMPLEMENT_CALL(jint, SSLContext, setMode)(TCN_STDARGS, jlong ctx, jint mode)
@@ -3070,12 +3080,15 @@ TCN_IMPLEMENT_CALL(jboolean, SSLContext, setVerifyAlgorithmPrefs0)(TCN_STDARGS, 
     }
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     size_t len = 0;
-    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, &len);
+    uint16_t buf[TCN_SIGNATURE_ALGORITHMS_STACK_LEN];
+    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, buf, TCN_SIGNATURE_ALGORITHMS_STACK_LEN, &len);
     if (algs == NULL) {
         return JNI_FALSE;
     }
     int ret = SSL_CTX_set_verify_algorithm_prefs(c->ctx, algs, len);
-    OPENSSL_free(algs);
+    if (algs != buf) {
+        OPENSSL_free(algs);
+    }
     return ret == 1 ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;

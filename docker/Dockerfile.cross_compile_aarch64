@@ -52,22 +52,6 @@ RUN set -x && \
 # Install cmake
 RUN wget -q https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && echo "$CMAKE_SHA256  cmake-$CMAKE_VERSION-linux-x86_64.tar.gz" | sha256sum -c - && tar zxf cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && mv cmake-$CMAKE_VERSION-linux-x86_64 /opt/ && echo 'PATH=/opt/cmake-$CMAKE_VERSION-linux-x86_64/bin:$PATH' >> ~/.bashrc
 
-# Downloading and installing SDKMAN!
-RUN curl -s "https://get.sdkman.io" | bash
-
-# Don't check the certificates as our curl version is too old.
-RUN echo 'sdkman_insecure_ssl=true' >> $HOME/.sdkman/etc/config
-
-# Installing Java and Maven, removing some unnecessary SDKMAN files
-RUN bash -c "source $HOME/.sdkman/bin/sdkman-init.sh && \
-    yes | sdk install maven $MAVEN_VERSION && \
-    rm -rf $HOME/.sdkman/archives/* && \
-    rm -rf $HOME/.sdkman/tmp/*"
-
-# Prepare our own build
-ENV PATH /root/.sdkman/candidates/maven/current:$PATH
-
-
 # Cleanup
 RUN rm -rf $SOURCE_DIR
 RUN yum clean all && \

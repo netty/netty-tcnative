@@ -1749,12 +1749,15 @@ TCN_IMPLEMENT_CALL(jboolean, SSL, setVerifyAlgorithmPrefs0)(TCN_STDARGS, jlong s
     }
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     size_t len = 0;
-    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, &len);
+    uint16_t buf[TCN_SIGNATURE_ALGORITHMS_STACK_LEN];
+    uint16_t *algs = tcn_new_signature_algorithms(e, prefs, buf, TCN_SIGNATURE_ALGORITHMS_STACK_LEN, &len);
     if (algs == NULL) {
         return JNI_FALSE;
     }
     int ret = SSL_set_verify_algorithm_prefs(ssl_, algs, len);
-    OPENSSL_free(algs);
+    if (algs != buf) {
+        OPENSSL_free(algs);
+    }
     return ret == 1 ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
@@ -1864,27 +1867,16 @@ TCN_IMPLEMENT_CALL(jbyteArray, SSL, getClientRandom)(TCN_STDARGS, jlong ssl)
     SSL *ssl_ = J2P(ssl, SSL *);
     TCN_CHECK_NULL(ssl_, ssl, NULL);
 
-    size_t keyLength = SSL_get_client_random(ssl_, NULL, 0);
-    TCN_ASSERT(keyLength <= 0x7FFFFFFF); /* must fit into 32 bit unsigned jsize */
-
-    unsigned char *key = OPENSSL_malloc(sizeof(unsigned char) * keyLength);
-    if (key == NULL) {
-        tcn_ThrowException(e, "OPENSSL_malloc() returned null");
-        return NULL;
-    }
-
-    size_t bytesMoved = SSL_get_client_random(ssl_, key, keyLength);
-    TCN_ASSERT(bytesMoved == keyLength);
+    // The secret has a small fixed maximum size, so there is no need for a heap allocation.
+    unsigned char key[SSL3_RANDOM_SIZE];
+    size_t bytesMoved = SSL_get_client_random(ssl_, key, sizeof(key));
 
     jbyteArray jKey = (*e)->NewByteArray(e, (jsize) bytesMoved);
     if (jKey == NULL) {
         // Out of memory
-        OPENSSL_free(key);
         return NULL;
     }
     (*e)->SetByteArrayRegion(e, jKey, 0, bytesMoved, (jbyte*) key);
-
-    OPENSSL_free(key);
 
     return jKey;
 }
@@ -1895,26 +1887,15 @@ TCN_IMPLEMENT_CALL(jbyteArray, SSL, getServerRandom)(TCN_STDARGS, jlong ssl)
     SSL *ssl_ = J2P(ssl, SSL *);
     TCN_CHECK_NULL(ssl_, ssl, NULL);
 
-    size_t keyLength = SSL_get_server_random(ssl_, NULL, 0);
-    TCN_ASSERT(keyLength <= 0x7FFFFFFF); /* must fit into 32 bit unsigned jsize */
-
-    unsigned char *key = OPENSSL_malloc(sizeof(unsigned char) * keyLength);
-    if (key == NULL) {
-        tcn_ThrowException(e, "OPENSSL_malloc() returned null");
-        return NULL;
-    }
-
-    size_t bytesMoved = SSL_get_server_random(ssl_, key, keyLength);
-    TCN_ASSERT(bytesMoved == keyLength);
+    // The secret has a small fixed maximum size, so there is no need for a heap allocation.
+    unsigned char key[SSL3_RANDOM_SIZE];
+    size_t bytesMoved = SSL_get_server_random(ssl_, key, sizeof(key));
 
     jbyteArray jKey = (*e)->NewByteArray(e, (jsize) bytesMoved);
     if (jKey == NULL) {
-        OPENSSL_free(key);
         return NULL;
     }
     (*e)->SetByteArrayRegion(e, jKey, 0, bytesMoved, (jbyte*) key);
-
-    OPENSSL_free(key);
 
     return jKey;
 }
@@ -1930,26 +1911,18 @@ TCN_IMPLEMENT_CALL(jbyteArray, SSL, getMasterKey)(TCN_STDARGS, jlong ssl)
         return NULL;
     }
 
-    size_t keyLength = SSL_SESSION_get_master_key(session, NULL, 0);
-    TCN_ASSERT(keyLength <= 0x7FFFFFFF); /* must fit into 32 bit unsigned jsize */
-
-    unsigned char *key = OPENSSL_malloc(sizeof(unsigned char) * keyLength);
-    if (key == NULL) {
-        tcn_ThrowException(e, "OPENSSL_malloc() returned null");
-        return NULL;
-    }
-
-    size_t bytesMoved = SSL_SESSION_get_master_key(session, key, keyLength);
-    TCN_ASSERT(bytesMoved == keyLength);
+    // The secret has a small fixed maximum size, so there is no need for a heap allocation. 512 matches
+    // TLS13_MAX_RESUMPTION_PSK_LENGTH, the largest SSL_SESSION::master_key in OpenSSL (SSL_MAX_MASTER_KEY_LENGTH is
+    // only 48, but OpenSSL accepts longer keys, e.g. an external TLS1.3 PSK). SSL_SESSION_get_master_key(...) silently
+    // truncates to the buffer size, so don't make this smaller.
+    unsigned char key[512];
+    size_t bytesMoved = SSL_SESSION_get_master_key(session, key, sizeof(key));
 
     jbyteArray jKey = (*e)->NewByteArray(e, (jsize) bytesMoved);
     if (jKey == NULL) {
-        OPENSSL_free(key);
         return NULL;
     }
     (*e)->SetByteArrayRegion(e, jKey, 0, bytesMoved, (jbyte*) key);
-
-    OPENSSL_free(key);
 
     return jKey;
 }
@@ -2051,8 +2024,19 @@ TCN_IMPLEMENT_CALL(void, SSL, setHostNameValidation)(TCN_STDARGS, jlong ssl, jin
         return;
     }
 
-    const char *hostname = (*e)->GetStringUTFChars(e, hostnameString, JNI_FALSE);
-    if (hostname == NULL) {
+    // Hostnames are at most 255 bytes long, so copy them into a buffer on the stack instead of letting the JVM
+    // allocate one. Only fall back to GetStringUTFChars(...) for strings that do not fit.
+    char hostnameBuf[256];
+    const char *hostname = NULL;
+    if (hostnameLen < (jsize) sizeof(hostnameBuf)) {
+        // Leave space for a terminating NUL, the JNI spec does not guarantee that GetStringUTFRegion(...) writes it.
+        (*e)->GetStringUTFRegion(e, hostnameString, 0, (*e)->GetStringLength(e, hostnameString), hostnameBuf);
+        if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+            return;
+        }
+        hostnameBuf[hostnameLen] = '\0';
+        hostname = hostnameBuf;
+    } else if ((hostname = (*e)->GetStringUTFChars(e, hostnameString, JNI_FALSE)) == NULL) {
         return;
     }
 
@@ -2062,7 +2046,9 @@ TCN_IMPLEMENT_CALL(void, SSL, setHostNameValidation)(TCN_STDARGS, jlong ssl, jin
         ERR_clear_error();
         tcn_Throw(e, "X509_VERIFY_PARAM_set1_host error (%s)", err);
     }
-    (*e)->ReleaseStringUTFChars(e, hostnameString, hostname);
+    if (hostname != hostnameBuf) {
+        (*e)->ReleaseStringUTFChars(e, hostnameString, hostname);
+    }
 #else
     tcn_ThrowException(e, "hostname verification requires OpenSSL 1.0.2+");
 #endif // (OPENSSL_VERSION_NUMBER >= 0x10002000L && !defined(LIBRESSL_VERSION_NUMBER)) || LIBRESSL_VERSION_NUMBER >= 0x2060000fL || defined(__GNUC__) || defined(__GNUG__)
@@ -2365,7 +2351,9 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     STACK_OF(CRYPTO_BUFFER) *cchain = J2P(chain, STACK_OF(CRYPTO_BUFFER) *);
     int numCerts = sk_CRYPTO_BUFFER_num(cchain);
-    CRYPTO_BUFFER** certs = NULL;
+    // Chains are short, so use the stack for them and only fall back to the heap for unusually long ones.
+    CRYPTO_BUFFER* stackCerts[16];
+    CRYPTO_BUFFER** certs = stackCerts;
 #else
     STACK_OF(X509) *cchain = J2P(chain, STACK_OF(X509) *);
     int numCerts = sk_X509_num(cchain);
@@ -2378,8 +2366,15 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
 
     TCN_CHECK_NULL(cchain, chain, /* void */);
 
+    if (numCerts <= 0) {
+        // Nothing was put on the OpenSSL error queue in this case, so don't use ERR_get_error() for the message.
+        tcn_Throw(e, "Error setting certificate (no certificate in chain)");
+        return;
+    }
+
 #if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-    if ((certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts)) == NULL) {
+    if (numCerts > (int) (sizeof(stackCerts) / sizeof(stackCerts[0])) &&
+            (certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts)) == NULL) {
         tcn_Throw(e, "OPENSSL_malloc returned NULL");
         return;
     }
@@ -2387,23 +2382,28 @@ TCN_IMPLEMENT_CALL(void, SSL, setKeyMaterial)(TCN_STDARGS, jlong ssl, jlong chai
     for (i = 0; i < numCerts; i++) {
         certs[i] = sk_CRYPTO_BUFFER_value(cchain, i);
     }
-#endif
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-    if (numCerts <= 0 || SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
-#else
-    // SSL_use_certificate will increment the reference count of the cert.
-    if (numCerts <= 0 || SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
-#endif // defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-
+    if (SSL_set_chain_and_key(ssl_, certs, numCerts, pkey, pkey == NULL ? &private_key_method : NULL) <= 0) {
         ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
         ERR_clear_error();
         tcn_Throw(e, "Error setting certificate (%s)", err);
+        // No return here, certs must be freed in any case and nothing else is done after that.
     }
 
-#if defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
-    OPENSSL_free(certs);
+    if (certs != stackCerts) {
+        OPENSSL_free(certs);
+    }
 #else
+    // SSL_use_certificate will increment the reference count of the cert.
+    if (SSL_use_certificate(ssl_, sk_X509_value(cchain, 0)) <= 0) {
+        ERR_error_string_n(ERR_get_error(), err, ERR_LEN);
+        ERR_clear_error();
+        tcn_Throw(e, "Error setting certificate (%s)", err);
+        // Return now as otherwise we would continue and might call tcn_Throw(...) again while an exception is
+        // already pending.
+        return;
+    }
+
     if (pkey != NULL) {
         // SSL_use_PrivateKey will increment the reference count of the key.
         if (SSL_use_PrivateKey(ssl_, pkey) <= 0) {
@@ -2714,20 +2714,32 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
 #elif defined(OPENSSL_IS_BORINGSSL) || defined(OPENSSL_IS_AWSLC)
     // Using a different API in BoringSSL
     // https://boringssl.googlesource.com/boringssl/+/ba16a1e405c617f4179bd780ad15522fb25b0a65%5E%21/
-    int i;
-    int num_known_sigalgs = 0;
+    size_t i;
+    jsize num_known_sigalgs = 0;
+    jsize idx = 0;
     jobjectArray array = NULL;
     jstring algString = NULL;
     const char *alg = NULL;
-    const char** algs = NULL;
     const uint16_t *peer_sigalgs = NULL;
     size_t num_peer_sigalgs = SSL_get0_peer_verify_algorithms(ssl_, &peer_sigalgs);
 
-    if (num_peer_sigalgs <= 0) {
+    if (num_peer_sigalgs == 0) {
         return NULL;
     }
 
-    if ((algs = OPENSSL_malloc(sizeof(char*) * num_peer_sigalgs)) == NULL) {
+    // The names are static strings, so there is no need to copy them somewhere: count the known ones first and
+    // look them up again while filling the array.
+    for (i = 0; i < num_peer_sigalgs; i++) {
+        if (SSL_get_signature_algorithm_name(peer_sigalgs[i], false) != NULL) {
+            num_known_sigalgs++;
+        }
+    }
+
+    if (num_known_sigalgs == 0) {
+        return NULL;
+    }
+
+    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
         return NULL;
     }
 
@@ -2737,30 +2749,14 @@ TCN_IMPLEMENT_CALL(jobjectArray, SSL, getSigAlgs)(TCN_STDARGS, jlong ssl) {
             continue;
         }
 
-        algs[num_known_sigalgs++] = alg;
-    }
-
-    if (num_known_sigalgs == 0) {
-        goto complete;
-    }
-
-    if ((array = (*e)->NewObjectArray(e, num_known_sigalgs, tcn_get_string_class(), NULL)) == NULL) {
-        goto complete;
-    }
-
-    for (i = 0; i < num_known_sigalgs; i++) {
-        if ((algString = (*e)->NewStringUTF(e, algs[i])) == NULL) {
+        if ((algString = (*e)->NewStringUTF(e, alg)) == NULL) {
             // something is wrong we should better bail out.
-            array = NULL;
-            goto complete;
+            return NULL;
         }
 
-        (*e)->SetObjectArrayElement(e, array, i, algString);
+        (*e)->SetObjectArrayElement(e, array, idx++, algString);
         (*e)->DeleteLocalRef(e, algString);
     }
-
-complete:
-    OPENSSL_free(algs);
     return array;
 #else
 

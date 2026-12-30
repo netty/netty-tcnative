@@ -145,6 +145,25 @@ public class AlpnProtosTest extends AbstractNativeTest {
     }
 
     @Test
+    public void testAlpnSelectorFailureChooseMyLastProtocol() throws Exception {
+        long serverCtx = newServerContext();
+        long clientCtx = newClientContext();
+        try {
+            // Nothing the client offers is known to the server, so the configured selector failure behaviour
+            // decides what the server answers with: CHOOSE_MY_LAST_PROTOCOL picks the last protocol of the server.
+            SSLContext.setAlpnProtos(serverCtx, new String[] { "http/1.1", "h2" },
+                    SSL.SSL_SELECTOR_FAILURE_CHOOSE_MY_LAST_PROTOCOL);
+            SSLContext.setAlpnProtos(clientCtx, new String[] { "spdy/3.1" },
+                    SSL.SSL_SELECTOR_FAILURE_NO_ADVERTISE);
+
+            assertEquals("h2", serverSelectedAlpn(clientCtx, serverCtx));
+        } finally {
+            SSLContext.free(clientCtx);
+            SSLContext.free(serverCtx);
+        }
+    }
+
+    @Test
     public void testOversizedNpnProtocolIsSkipped() throws Exception {
         long ctx = newServerContext();
         try {
@@ -202,6 +221,40 @@ public class AlpnProtosTest extends AbstractNativeTest {
             assertTrue(clientDone, "Client handshake did not complete");
             assertTrue(serverDone, "Server handshake did not complete");
             return new Handshake(SSL.getAlpnSelected(client), SSL.getAlpnSelected(server));
+        } finally {
+            SSL.freeSSL(client);
+            SSL.freeSSL(server);
+        }
+    }
+
+    /**
+     * Returns the protocol the server selected for the client hello of the given client context. The handshake is
+     * only driven until the server has made its choice and not to completion: with a selector failure behaviour of
+     * CHOOSE_MY_LAST_PROTOCOL the server answers with a protocol the client never offered, which a strict client
+     * rejects with a bad extension alert.
+     */
+    private static String serverSelectedAlpn(long clientCtx, long serverCtx) throws Exception {
+        long client = SSL.newSSL(clientCtx, false);
+        long server = SSL.newSSL(serverCtx, true);
+        try {
+            long clientBio = SSL.bioNewByteBuffer(client, BUFFER_SIZE);
+            long serverBio = SSL.bioNewByteBuffer(server, BUFFER_SIZE);
+            setKeyMaterial(server);
+
+            ByteBuffer clientToServer = emptyBuffer();
+            ByteBuffer serverToClient = emptyBuffer();
+            for (int i = 0; i < 10; i++) {
+                doHandshake(client, clientBio, serverToClient);
+                clientToServer = append(clientToServer, flush(clientBio));
+                doHandshake(server, serverBio, clientToServer);
+                serverToClient = append(serverToClient, flush(serverBio));
+
+                String selected = SSL.getAlpnSelected(server);
+                if (selected != null) {
+                    return selected;
+                }
+            }
+            return null;
         } finally {
             SSL.freeSSL(client);
             SSL.freeSSL(server);
