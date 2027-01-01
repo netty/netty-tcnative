@@ -75,7 +75,6 @@ jobs:
     needs: prepare-release
     permissions:
       contents: write
-      packages: write  # to push the docker build cache to ghcr.io
     strategy:
       matrix:
         include:
@@ -121,14 +120,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        continue-on-error: true
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       # Cache .m2/repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -158,11 +149,12 @@ jobs:
         working-directory: ./prepare-release-workspace/
         run: echo "OPENSSL_SHA256=$(./mvnw -q -Dexpression=opensslSha256 -DforceStdout -N help:evaluate --no-transfer-progress)" >> $GITHUB_ENV
 
+      # The artifacts that we publish are always built in a fresh image, only CI builds use the build cache.
       - name: Build docker image
         working-directory: ./prepare-release-workspace/docker
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: "0"
-        run: docker buildx bake ${{ matrix.docker-bake-args }} --load
+        run: docker buildx bake ${{ matrix.docker-bake-args }} --load --no-cache --set '*.cache-from=' --set '*.cache-to='
 
       - name: Stage release to local staging directory
         working-directory: ./prepare-release-workspace/
